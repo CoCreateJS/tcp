@@ -6,6 +6,7 @@ const CONNECT_TIMEOUT = 5000;
 const CLIENT_HELLO_TIMEOUT = 5000;
 const CLIENT_HELLO_MAX_BYTES = 64 * 1024;
 const DEFAULT_TCP_CONFIG = {
+    enabled: true,
     affinity: null,
     filter: {
         query: { 'primary.status': 'running' },
@@ -304,10 +305,15 @@ function createListener(server, tcp, port, secure) {
 async function init(server) {
     if (!server) throw new TypeError('TCP.init requires a server instance.');
 
+    const configuredProxy = server.config.get('isProxy');
+    if ((server.isProxy === undefined || server.isProxy === null) && configuredProxy !== undefined && configuredProxy !== null)
+        server.isProxy = configuredProxy === true || configuredProxy === 'true';
+
     const ports = server.config.get('ports') || {};
     const staticConfig = server.config.get('tcp') || {};
+    const tcpConfig = dotNotationToObject(staticConfig, { ...DEFAULT_TCP_CONFIG });
     const tcp = {
-        config: dotNotationToObject(staticConfig, { ...DEFAULT_TCP_CONFIG }),
+        config: tcpConfig,
         affinity: staticConfig.affinity ?? null,
         organizationBySocket: new WeakMap(),
         handlers: new Map(),
@@ -358,11 +364,13 @@ async function init(server) {
                 .catch(error => console.error('[@cocreate/tcp] Failed to report worker listener state:', error.message));
         }
     };
-    const configured = new Map([
-        [Number(ports.http ?? 80), false],
-        [Number(ports.https ?? 443), true]
-    ]);
-    for (const [port, secure] of configured) tcp.createServer(port, secure);
+    if (tcpConfig.enabled !== false) {
+        const configured = new Map([
+            [Number(ports.http ?? 80), false],
+            [Number(ports.https ?? 443), true]
+        ]);
+        for (const [port, secure] of configured) tcp.createServer(port, secure);
+    }
     return tcp;
 }
 

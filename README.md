@@ -20,11 +20,13 @@ server.tcp[80].listen(80, process.env.BIND_IP || '0.0.0.0');
 server.tcp[443].listen(443, process.env.BIND_IP || '0.0.0.0');
 ```
 
-`TCP.init` registers each configured listener at `server.tcp[port]`. Additional
-listeners can be created with `server.tcp.createServer(port)`; creation does not
-bind the port. Each returned value is the native `node:net` server.
+`TCP.init` always exposes the `server.tcp` registry. Unless
+`server.config.get('tcp').enabled` is `false`, it also registers the configured
+HTTP and HTTPS listeners at `server.tcp[port]`. Additional listeners can be
+created with `server.tcp.createServer(port)`; creation does not bind the port.
+Each returned value is the native `node:net` server.
 
-`init` creates and registers unbound native TCP listeners for configured ports. The consuming server starts and stops each instance as part of its worker lifecycle. The consuming application chooses which processes initialize TCP. CoCreateTCP has no process-role restriction.
+`init` creates and registers unbound native TCP listeners for configured ports unless `tcp.enabled` is `false`. Disabling default listeners does not hide the module or disable its `createServer()` API. The consuming server starts and stops registered instances as part of its worker lifecycle. The consuming application chooses which processes initialize TCP. CoCreateTCP has no process-role restriction.
 
 ## Server interface
 
@@ -44,10 +46,11 @@ Optional properties:
 
 ## Configuration
 
-Static settings come from `server.config.get('tcp')`. Dynamic records come from `server.config.query('tcp')` and are merged for each accepted connection. Dotted keys are expanded by CoCreate's `dotNotationToObject` helper.
+Static settings come from `server.config.get('tcp')`. If `server.isProxy` was not set by the host, TCP initializes it from the shared `isProxy` setting. Dynamic records come from `server.config.query('tcp')` and are merged for each accepted connection. Dotted keys are expanded by CoCreate's `dotNotationToObject` helper.
 
 | Option | Default | Behavior |
 | --- | --- | --- |
+| `enabled` | `true` | Set to `false` to skip automatic HTTP/HTTPS listener creation while keeping `server.tcp` and `createServer()` available. |
 | `affinity` | `null` | Set to `"organization"` to inspect HTTPS ClientHello SNI and look up its organization on the local server. |
 | `filter.query` | `{ "primary.status": "running" }` | Query used to find possible remote servers while proxying. |
 | `filter.sort` | `[{ key: "uuid", direction: "asc" }]` | Stable destination order; the first reachable peer is used. |
