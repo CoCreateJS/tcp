@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import Net from 'node:net';
 import test from 'node:test';
+import Cluster from '../../cluster/src/index.js';
 
 function reservePort() {
     return new Promise((resolve, reject) => {
@@ -78,19 +79,20 @@ test('TCP listeners initialize independently of process role and route new proxy
     server.tcp = await TCP.init(server);
     t.after(async () => {
         for (const socket of [...http.sockets, ...https.sockets]) socket.destroy();
-        if (server.tcp?.http?.listening || server.tcp?.https?.listening) server.tcp.close();
+        for (const port of [httpPort, httpsPort]) {
+            if (server.tcp?.[port]?.listening) server.tcp[port].close();
+        }
         await new Promise(resolve => backend.close(resolve));
         if (originalBindIp === undefined) delete process.env.BIND_IP;
         else process.env.BIND_IP = originalBindIp;
     });
 
-    assert.equal(server.tcp.http.listening, false, 'TCP setup waits for local HTTP capabilities');
-    assert.equal(server.tcp.https.listening, false, 'TCP setup waits for local HTTPS capabilities');
-    server.http = http.target;
-    server.https = https.target;
-    await server.tcp.listen();
-    assert.equal(server.tcp.http.listening, true);
-    assert.equal(server.tcp.https.listening, true);
+    assert.equal(server.tcp[httpPort].listening, false, 'TCP setup waits for local HTTP capabilities');
+    assert.equal(server.tcp[httpsPort].listening, false, 'TCP setup waits for local HTTPS capabilities');
+    server.http = { [httpPort]: http.target, [httpsPort]: https.target };
+    await Cluster.startEdgeListeners.call(server);
+    assert.equal(server.tcp[httpPort].listening, true);
+    assert.equal(server.tcp[httpsPort].listening, true);
 
     const existingClient = await connect(httpPort);
     const localReady = readUntil(existingClient, 'local-ready');
@@ -108,14 +110,20 @@ test('TCP listeners initialize independently of process role and route new proxy
 
     existingClient.destroy();
     proxiedClient.destroy();
-    const closedHttp = once(server.tcp.http, 'close');
-    const closedHttps = once(server.tcp.https, 'close');
-    server.tcp.close();
+    const closedHttp = once(server.tcp[httpPort], 'close');
+    const closedHttps = once(server.tcp[httpsPort], 'close');
+    server.tcp[httpPort].close();
+    server.tcp[httpsPort].close();
     await Promise.all([closedHttp, closedHttps]);
-    assert.equal(server.tcp.http.listening, false);
-    assert.equal(server.tcp.https.listening, false);
+    assert.equal(server.tcp[httpPort].listening, false);
+    assert.equal(server.tcp[httpsPort].listening, false);
 
-    await Promise.all([server.tcp.listen(), server.tcp.listen()]);
-    assert.equal(server.tcp.http.listening, true);
-    assert.equal(server.tcp.https.listening, true);
+    await Promise.all([httpPort, httpsPort].map(port => new Promise((resolve, reject) => {
+        const listener = server.tcp[port];
+        listener.once('error', reject);
+        listener.once('listening', resolve);
+        listener.listen(port, '127.0.0.1');
+    })));
+    assert.equal(server.tcp[httpPort].listening, true);
+    assert.equal(server.tcp[httpsPort].listening, true);
 });

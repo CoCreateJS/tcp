@@ -11,12 +11,20 @@ npm install @cocreate/tcp
 Initialize it in the process that should accept edge connections:
 
 ```js
+import HTTP from '@cocreate/http';
 import TCP from '@cocreate/tcp';
 
+server.http = await HTTP.init(server);
 server.tcp = await TCP.init(server);
+server.tcp[80].listen(80, process.env.BIND_IP || '0.0.0.0');
+server.tcp[443].listen(443, process.env.BIND_IP || '0.0.0.0');
 ```
 
-`init` creates the public listeners and starts them when local HTTP and HTTPS application servers are available, unless the server is cordoned, draining, or shutting down. If those application servers are created later, `init` returns the listener controls unbound; call `server.tcp.listen()` after they are ready. The consuming application chooses which processes initialize TCP. CoCreateTCP has no process-role restriction.
+`TCP.init` registers each configured listener at `server.tcp[port]`. Additional
+listeners can be created with `server.tcp.createServer(port)`; creation does not
+bind the port. Each returned value is the native `node:net` server.
+
+`init` creates and registers unbound native TCP listeners for configured ports. The consuming server starts and stops each instance as part of its worker lifecycle. The consuming application chooses which processes initialize TCP. CoCreateTCP has no process-role restriction.
 
 ## Server interface
 
@@ -24,7 +32,7 @@ Required properties and methods:
 
 - `config.get('tcp')` returns the static TCP configuration.
 - `config.query('tcp')` asynchronously returns dynamic TCP configuration overlays.
-- `http` and `https` are Node HTTP/S server instances that accept sockets through their `connection` event. They must exist before listeners bind; CoCreateTCP can be initialized before they are assigned.
+- `http[port]` is the matching native HTTP or HTTPS server instance. It must exist before the TCP listener accepts connections.
 - `db.execute(request)` reads the `servers` array when proxying is enabled and active.
 - `isProxy`, `state.isProxy`, `id`, `organizationId`, and `host` provide local proxy policy and server identity/context. `isProxy` may be omitted; it defaults to enabled.
 
@@ -46,13 +54,13 @@ Static settings come from `server.config.get('tcp')`. Dynamic records come from 
 | `filter.limit` | `0` | CoCreateDB query limit. |
 | `ports.http` | `80` | Public HTTP TCP listener port from `server.config.get('ports')`. |
 | `ports.https` | `443` | Public HTTPS TCP listener port from `server.config.get('ports')`. |
-| `BIND_IP` | `0.0.0.0` | Address used for both public TCP listeners. |
+| `BIND_IP` | `0.0.0.0` | Address used for public TCP listeners. |
 
 Peer connection attempts have a 5 second timeout. ClientHello inspection has a 5 second timeout and reads at most 64 KiB.
 
 ## Forwarding and proxying
 
-In local mode, accepted HTTP sockets are emitted to `server.http` and HTTPS sockets to `server.https`; the original stream is preserved. CoCreateTCP does not parse HTTP requests. The local HTTPS server performs its configured TLS handling.
+In local mode, each accepted socket is emitted to `server.http[port]`; the original stream is preserved. CoCreateTCP does not parse HTTP requests. The matching HTTPS server performs its configured TLS and SNI handling.
 
 When both `server.isProxy !== false` and `server.state.isProxy` are true, TCP reads eligible server records using the configured filter. It skips the current server and peers marked `state.isDNS` or `state.isProxy`, then tries remaining peers in query order. Bytes flow in both directions after connection, and failed connections advance to the next peer. If no peer connects, the client socket is closed.
 
@@ -62,10 +70,10 @@ For `affinity: "organization"`, CoCreateTCP peeks at the TLS ClientHello SNI on 
 
 ## Lifecycle and readiness
 
-The returned `server.tcp` object exposes `http`, `https`, `listen()`, and `close()`, plus static configuration and affinity context. `listen()` requires both local application servers, opens either listener if needed, and resolves when both are listening. `close()` closes the listeners. It is safe to call `listen()` after a close to restore service.
+The returned `server.tcp` registry exposes `createServer(port)` and each native listener at `server.tcp[port]`. Creation does not start listening. The consumer calls each instance's native `listen()` and `close()` methods; calling `listen()` again after close restores that listener.
 
-When both listeners become active or inactive, the module reports `{ execute: 'worker.listening', state: true|false }` through `server.send` when connected. Cordon, drain, restoration, and shutdown policy belong to the consuming application; call `server.tcp.close()` and `server.tcp.listen()` from those lifecycle hooks.
+When all configured listeners become active or inactive, the module reports `{ execute: 'worker.listening', state: true|false }` through `server.send` when connected. Cordon, drain, restoration, and shutdown policy belong to the consuming application and operate on each native instance.
 
 ## Standalone and clustered usage
 
-For a standalone process, initialize the local HTTP and HTTPS servers first, then call `TCP.init(server)`. If TCP initializes first, assign both application servers and call `server.tcp.listen()` when they are ready. CoCreateServer initializes TCP in its worker setup immediately after DNS; Cluster later creates the local HTTP and HTTPS application servers and calls `server.tcp.listen()` to bind the already-created TCP listeners. CoCreateServer uses `server.isWorker` to choose processes, including the single-process zero-worker mode where the primary also has worker responsibilities. Cluster lifecycle handlers operate on the same `server.tcp` object.
+For a standalone process, initialize HTTP first, then initialize TCP. The server lifecycle iterates configured ports and calls `server.tcp[port].listen(port, bindAddress)`. CoCreateServer uses `server.isWorker` to choose processes, including the single-process zero-worker mode where the primary also has worker responsibilities. Cluster lifecycle handlers operate on each native instance in `server.tcp` or, when TCP is disabled, `server.http`.

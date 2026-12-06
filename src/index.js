@@ -164,12 +164,12 @@ export async function resolveOrganizationForHost(server, host) {
 }
 
 /** Resolve organization context only for locally accepted affinity connections. */
-export async function inspectOrganizationAffinity(server, socket, config = server.tcp) {
+export async function inspectOrganizationAffinity(server, socket, config = server.tcp, tcp = server.tcp) {
     if ((server.isProxy !== false && server.state?.isProxy) || config?.affinity !== 'organization') return null;
     const host = await readClientHelloServerName(socket);
     if (!host) return null;
     const organization = await resolveOrganizationForHost(server, host);
-    if (organization) server.tcp.organizationBySocket.set(socket, organization);
+    if (organization) tcp?.organizationBySocket?.set(socket, organization);
     return organization;
 }
 
@@ -253,7 +253,7 @@ function forwardConnection(server, client, port, peers) {
     tryNextPeer();
 }
 
-function createListener(server, port, isHttps) {
+function createListener(server, tcp, port, secure) {
     return Net.createServer(socket => {
         socket.pause();
         const onError = () => {};
@@ -263,10 +263,11 @@ function createListener(server, port, isHttps) {
 
         void (async () => {
             try {
-                const config = await resolveTcpConfig(server, server.tcp.config);
+                const config = await resolveTcpConfig(server, tcp.config);
                 if (!isAvailable()) return;
+                const registeredHandler = tcp.handlers.get(port);
 
-                if (server.isProxy !== false && server.state?.isProxy) {
+                if (registeredHandler?.proxy !== false && server.isProxy !== false && server.state?.isProxy) {
                     const peers = await loadPeers(server, config.filter);
                     if (!isAvailable()) return;
                     release();
@@ -274,12 +275,16 @@ function createListener(server, port, isHttps) {
                     return;
                 }
 
-                if (isHttps && config.affinity === 'organization') {
-                    await inspectOrganizationAffinity(server, socket, config);
+                if (secure && config.affinity === 'organization') {
+                    await inspectOrganizationAffinity(server, socket, config, tcp);
                     if (!isAvailable()) return;
                 }
                 release();
-                const application = isHttps ? server.https : server.http;
+                if (registeredHandler?.onConnection) {
+                    registeredHandler.onConnection(socket);
+                    return;
+                }
+                const application = server.http?.[port];
                 if (!application) {
                     socket.destroy();
                     return;
@@ -295,81 +300,66 @@ function createListener(server, port, isHttps) {
     });
 }
 
-/** Creates public TCP listeners and routes accepted sockets locally or to peers. */
+/** Creates port-keyed public TCP listeners and routes accepted sockets locally or to peers. */
 async function init(server) {
     if (!server) throw new TypeError('TCP.init requires a server instance.');
 
     const ports = server.config.get('ports') || {};
-    const HTTP_PORT = Number(ports.http ?? 80);
-    const HTTPS_PORT = Number(ports.https ?? 443);
     const staticConfig = server.config.get('tcp') || {};
-    server.tcp = {
+    const tcp = {
         config: dotNotationToObject(staticConfig, { ...DEFAULT_TCP_CONFIG }),
         affinity: staticConfig.affinity ?? null,
         organizationBySocket: new WeakMap(),
-        http: null,
-        https: null,
-        listen,
-        close
+        handlers: new Map(),
+        createServer(port, secure = Number(port) === Number(ports.https ?? 443), onConnection, options = {}) {
+            const serverPort = Number(port);
+            if (!Number.isInteger(serverPort) || serverPort < 0 || serverPort > 65535) {
+                throw new RangeError(`Invalid TCP server port: ${port}`);
+            }
+            if (tcp[serverPort]) {
+                if (tcp[serverPort].secure !== Boolean(secure)) {
+                    throw new Error(`TCP port ${serverPort} is already registered with a different security mode.`);
+                }
+                if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: options.proxy !== false });
+                return tcp[serverPort];
+            }
+            const listener = createListener(server, tcp, serverPort, Boolean(secure));
+            if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: options.proxy !== false });
+            listener.port = serverPort;
+            listener.secure = Boolean(secure);
+            tcp[serverPort] = listener;
+            listener.on('listening', reportReadiness);
+            listener.on('close', reportReadiness);
+            listener.on('error', error => console.error(`[@cocreate/tcp] Listener on ${serverPort} failed:`, error.message));
+            return listener;
+        }
     };
-    server.tcp.http = createListener(server, HTTP_PORT, false);
-    server.tcp.https = createListener(server, HTTPS_PORT, true);
 
     const reportReadiness = () => {
-        const listening = server.tcp.http.listening && server.tcp.https.listening;
-        if (listening === server.tcp.reportedListening) return;
+        const listeners = getNativeServers(tcp);
+        if (!listeners.length) return;
+        const listening = listeners.every(listener => listener.listening);
+        if (listening === tcp.reportedListening) return;
         // The first listener can open before the second during worker startup.
-        if (!listening && server.tcp.reportedListening === undefined) return;
-        server.tcp.reportedListening = listening;
+        if (!listening && tcp.reportedListening === undefined) return;
+        tcp.reportedListening = listening;
         if (process.connected && server.send) {
             Promise.resolve(server.send({ execute: 'worker.listening', state: listening }))
                 .catch(error => console.error('[@cocreate/tcp] Failed to report worker listener state:', error.message));
         }
     };
-    server.tcp.http.on('listening', reportReadiness);
-    server.tcp.https.on('listening', reportReadiness);
-    server.tcp.http.on('close', reportReadiness);
-    server.tcp.https.on('close', reportReadiness);
-    server.tcp.http.on('error', error => console.error('[@cocreate/tcp] HTTP TCP listener error:', error.message));
-    server.tcp.https.on('error', error => console.error('[@cocreate/tcp] HTTPS TCP listener error:', error.message));
+    const configured = new Map([
+        [Number(ports.http ?? 80), false],
+        [Number(ports.https ?? 443), true]
+    ]);
+    for (const [port, secure] of configured) tcp.createServer(port, secure);
+    return tcp;
+}
 
-    let listenPromise = null;
-    // Defer binding until the local application servers exist.
-    if (server.http && server.https && !server.state?.isCordon && !server.state?.isDraining && !server.state?.isShuttingDown) {
-        await listen();
-    }
-    return server.tcp;
-
-    function listen() {
-        if (!server.http || !server.https) {
-            return Promise.reject(new Error('TCP listeners require initialized HTTP and HTTPS application servers.'));
-        }
-        if (listenPromise) return listenPromise;
-        const listeners = [server.tcp.http, server.tcp.https];
-        listenPromise = Promise.all(listeners.map(listener => {
-            if (listener.listening) return Promise.resolve();
-            return new Promise((resolve, reject) => {
-                const onError = error => {
-                    listener.off('listening', onListening);
-                    reject(error);
-                };
-                const onListening = () => {
-                    listener.off('error', onError);
-                    resolve();
-                };
-                listener.once('error', onError);
-                listener.once('listening', onListening);
-                listener.listen(listener === server.tcp.http ? HTTP_PORT : HTTPS_PORT, BIND_IP);
-            });
-        })).then(() => server.tcp).finally(() => { listenPromise = null; });
-        return listenPromise;
-    }
-
-    function close() {
-        for (const listener of [server.tcp.http, server.tcp.https]) {
-            if (listener?.listening) listener.close();
-        }
-    }
+function getNativeServers(registry) {
+    return Object.entries(registry || {})
+        .filter(([key, value]) => /^\d+$/.test(key) && value && typeof value.listen === 'function')
+        .map(([, value]) => value);
 }
 
 export default { init };
