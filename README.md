@@ -44,8 +44,8 @@ Static settings come from `server.config.get('tcp')`. Dynamic records come from 
 | `filter.query` | `{ "primary.status": "running" }` | Query used to find possible remote servers while proxying. |
 | `filter.sort` | `[{ key: "uuid", direction: "asc" }]` | Stable destination order; the first reachable peer is used. |
 | `filter.limit` | `0` | CoCreateDB query limit. |
-| `HTTP_PORT` | `80` | Public HTTP TCP listener port. |
-| `HTTPS_PORT` | `443` | Public HTTPS TCP listener port. |
+| `ports.http` | `80` | Public HTTP TCP listener port from `server.config.get('ports')`. |
+| `ports.https` | `443` | Public HTTPS TCP listener port from `server.config.get('ports')`. |
 | `BIND_IP` | `0.0.0.0` | Address used for both public TCP listeners. |
 
 Peer connection attempts have a 5 second timeout. ClientHello inspection has a 5 second timeout and reads at most 64 KiB.

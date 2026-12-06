@@ -40,13 +40,7 @@ function readUntil(socket, expected) {
 test('TCP listeners initialize independently of process role and route new proxy connections', async t => {
     const httpPort = await reservePort();
     const httpsPort = await reservePort();
-    const originalEnv = {
-        HTTP_PORT: process.env.HTTP_PORT,
-        HTTPS_PORT: process.env.HTTPS_PORT,
-        BIND_IP: process.env.BIND_IP
-    };
-    process.env.HTTP_PORT = String(httpPort);
-    process.env.HTTPS_PORT = String(httpsPort);
+    const originalBindIp = process.env.BIND_IP;
     process.env.BIND_IP = '127.0.0.1';
     const { default: TCP } = await import(`../src/index.js?worker-role=${process.pid}-${Date.now()}`);
 
@@ -75,7 +69,10 @@ test('TCP listeners initialize independently of process role and route new proxy
         host: 'server.example',
         ip: '127.0.0.1',
         state: { isProxy: false },
-        config: { get: () => ({}), query: async () => ({}) },
+        config: {
+            get: key => key === 'ports' ? { http: httpPort, https: httpsPort } : {},
+            query: async () => ({})
+        },
         db: { execute: async () => ({ object: [{ uuid: 'remote-node', ip: '127.0.0.2', state: {} }] }) }
     };
     server.tcp = await TCP.init(server);
@@ -83,10 +80,8 @@ test('TCP listeners initialize independently of process role and route new proxy
         for (const socket of [...http.sockets, ...https.sockets]) socket.destroy();
         if (server.tcp?.http?.listening || server.tcp?.https?.listening) server.tcp.close();
         await new Promise(resolve => backend.close(resolve));
-        for (const [key, value] of Object.entries(originalEnv)) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
-        }
+        if (originalBindIp === undefined) delete process.env.BIND_IP;
+        else process.env.BIND_IP = originalBindIp;
     });
 
     assert.equal(server.tcp.http.listening, false, 'TCP setup waits for local HTTP capabilities');

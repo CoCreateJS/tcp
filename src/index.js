@@ -1,8 +1,6 @@
 import { dotNotationToObject, serverIdentity } from '@cocreate/utils';
 import Net from 'node:net';
 
-const HTTP_PORT = Number(process.env.HTTP_PORT || 80);
-const HTTPS_PORT = Number(process.env.HTTPS_PORT || 443);
 const BIND_IP = process.env.BIND_IP || '0.0.0.0';
 const CONNECT_TIMEOUT = 5000;
 const CLIENT_HELLO_TIMEOUT = 5000;
@@ -255,7 +253,7 @@ function forwardConnection(server, client, port, peers) {
     tryNextPeer();
 }
 
-function createListener(server, port) {
+function createListener(server, port, isHttps) {
     return Net.createServer(socket => {
         socket.pause();
         const onError = () => {};
@@ -276,12 +274,12 @@ function createListener(server, port) {
                     return;
                 }
 
-                if (port === HTTPS_PORT && config.affinity === 'organization') {
+                if (isHttps && config.affinity === 'organization') {
                     await inspectOrganizationAffinity(server, socket, config);
                     if (!isAvailable()) return;
                 }
                 release();
-                const application = port === HTTP_PORT ? server.http : server.https;
+                const application = isHttps ? server.https : server.http;
                 if (!application) {
                     socket.destroy();
                     return;
@@ -301,6 +299,9 @@ function createListener(server, port) {
 async function init(server) {
     if (!server) throw new TypeError('TCP.init requires a server instance.');
 
+    const ports = server.config.get('ports') || {};
+    const HTTP_PORT = Number(ports.http ?? 80);
+    const HTTPS_PORT = Number(ports.https ?? 443);
     const staticConfig = server.config.get('tcp') || {};
     server.tcp = {
         config: dotNotationToObject(staticConfig, { ...DEFAULT_TCP_CONFIG }),
@@ -311,8 +312,8 @@ async function init(server) {
         listen,
         close
     };
-    server.tcp.http = createListener(server, HTTP_PORT);
-    server.tcp.https = createListener(server, HTTPS_PORT);
+    server.tcp.http = createListener(server, HTTP_PORT, false);
+    server.tcp.https = createListener(server, HTTPS_PORT, true);
 
     const reportReadiness = () => {
         const listening = server.tcp.http.listening && server.tcp.https.listening;
