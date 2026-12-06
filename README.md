@@ -8,7 +8,7 @@ CoCreateTCP (`@cocreate/tcp`) provides independent TCP listeners for routing inc
 npm install @cocreate/tcp
 ```
 
-Initialize it after the supplied server has its local HTTP and HTTPS application servers and configuration ready:
+Initialize it in the process that should accept edge connections:
 
 ```js
 import TCP from '@cocreate/tcp';
@@ -16,7 +16,7 @@ import TCP from '@cocreate/tcp';
 server.tcp = await TCP.init(server);
 ```
 
-`init` creates the public listeners and starts them unless the server is cordoned, draining, or shutting down. The consuming application chooses which processes initialize TCP. CoCreateTCP has no process-role restriction.
+`init` creates the public listeners and starts them when local HTTP and HTTPS application servers are available, unless the server is cordoned, draining, or shutting down. If those application servers are created later, `init` returns the listener controls unbound; call `server.tcp.listen()` after they are ready. The consuming application chooses which processes initialize TCP. CoCreateTCP has no process-role restriction.
 
 ## Server interface
 
@@ -24,7 +24,7 @@ Required properties and methods:
 
 - `config.get('tcp')` returns the static TCP configuration.
 - `config.query('tcp')` asynchronously returns dynamic TCP configuration overlays.
-- `http` and `https` are Node HTTP/S server instances that accept sockets through their `connection` event.
+- `http` and `https` are Node HTTP/S server instances that accept sockets through their `connection` event. They must exist before listeners bind; CoCreateTCP can be initialized before they are assigned.
 - `db.execute(request)` reads the `servers` array when proxying is enabled and active.
 - `isProxy`, `state.isProxy`, `id`, `organizationId`, and `host` provide local proxy policy and server identity/context. `isProxy` may be omitted; it defaults to enabled.
 
@@ -62,10 +62,10 @@ For `affinity: "organization"`, CoCreateTCP peeks at the TLS ClientHello SNI on 
 
 ## Lifecycle and readiness
 
-The returned `server.tcp` object exposes `http`, `https`, `listen()`, and `close()`, plus static configuration and affinity context. `listen()` opens either listener if needed and resolves when both are listening. `close()` closes the listeners. It is safe to call `listen()` after a close to restore service.
+The returned `server.tcp` object exposes `http`, `https`, `listen()`, and `close()`, plus static configuration and affinity context. `listen()` requires both local application servers, opens either listener if needed, and resolves when both are listening. `close()` closes the listeners. It is safe to call `listen()` after a close to restore service.
 
 When both listeners become active or inactive, the module reports `{ execute: 'worker.listening', state: true|false }` through `server.send` when connected. Cordon, drain, restoration, and shutdown policy belong to the consuming application; call `server.tcp.close()` and `server.tcp.listen()` from those lifecycle hooks.
 
 ## Standalone and clustered usage
 
-For a standalone process, initialize the local HTTP and HTTPS servers first, then call `TCP.init(server)`. For a cluster, initialize TCP only in processes intended to accept edge connections, after their application servers are ready. CoCreateServer uses `server.isWorker` for that decision, including the single-process zero-worker mode where the primary also has worker responsibilities. Cluster lifecycle handlers operate on the same `server.tcp` object.
+For a standalone process, initialize the local HTTP and HTTPS servers first, then call `TCP.init(server)`. If TCP initializes first, assign both application servers and call `server.tcp.listen()` when they are ready. CoCreateServer initializes TCP in its worker setup immediately after DNS; Cluster later creates the local HTTP and HTTPS application servers and calls `server.tcp.listen()` to bind the already-created TCP listeners. CoCreateServer uses `server.isWorker` to choose processes, including the single-process zero-worker mode where the primary also has worker responsibilities. Cluster lifecycle handlers operate on the same `server.tcp` object.

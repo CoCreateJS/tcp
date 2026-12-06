@@ -255,7 +255,7 @@ function forwardConnection(server, client, port, peers) {
     tryNextPeer();
 }
 
-function createListener(server, application, port) {
+function createListener(server, port) {
     return Net.createServer(socket => {
         socket.pause();
         const onError = () => {};
@@ -281,6 +281,11 @@ function createListener(server, application, port) {
                     if (!isAvailable()) return;
                 }
                 release();
+                const application = port === HTTP_PORT ? server.http : server.https;
+                if (!application) {
+                    socket.destroy();
+                    return;
+                }
                 application.emit('connection', socket);
             } catch (error) {
                 console.error('[@cocreate/tcp] TCP connection setup failed:', error.message);
@@ -306,12 +311,8 @@ async function init(server) {
         listen,
         close
     };
-    if (!server.http || !server.https) {
-        throw new Error('TCP.init requires initialized HTTP and HTTPS application servers.');
-    }
-
-    server.tcp.http = createListener(server, server.http, HTTP_PORT);
-    server.tcp.https = createListener(server, server.https, HTTPS_PORT);
+    server.tcp.http = createListener(server, HTTP_PORT);
+    server.tcp.https = createListener(server, HTTPS_PORT);
 
     const reportReadiness = () => {
         const listening = server.tcp.http.listening && server.tcp.https.listening;
@@ -332,12 +333,16 @@ async function init(server) {
     server.tcp.https.on('error', error => console.error('[@cocreate/tcp] HTTPS TCP listener error:', error.message));
 
     let listenPromise = null;
-    if (!server.state?.isCordon && !server.state?.isDraining && !server.state?.isShuttingDown) {
+    // Defer binding until the local application servers exist.
+    if (server.http && server.https && !server.state?.isCordon && !server.state?.isDraining && !server.state?.isShuttingDown) {
         await listen();
     }
     return server.tcp;
 
     function listen() {
+        if (!server.http || !server.https) {
+            return Promise.reject(new Error('TCP listeners require initialized HTTP and HTTPS application servers.'));
+        }
         if (listenPromise) return listenPromise;
         const listeners = [server.tcp.http, server.tcp.https];
         listenPromise = Promise.all(listeners.map(listener => {

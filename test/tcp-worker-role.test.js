@@ -76,9 +76,7 @@ test('TCP listeners initialize independently of process role and route new proxy
         ip: '127.0.0.1',
         state: { isProxy: false },
         config: { get: () => ({}), query: async () => ({}) },
-        db: { execute: async () => ({ object: [{ uuid: 'remote-node', ip: '127.0.0.2', state: {} }] }) },
-        http: http.target,
-        https: https.target
+        db: { execute: async () => ({ object: [{ uuid: 'remote-node', ip: '127.0.0.2', state: {} }] }) }
     };
     server.tcp = await TCP.init(server);
     t.after(async () => {
@@ -91,6 +89,11 @@ test('TCP listeners initialize independently of process role and route new proxy
         }
     });
 
+    assert.equal(server.tcp.http.listening, false, 'TCP setup waits for local HTTP capabilities');
+    assert.equal(server.tcp.https.listening, false, 'TCP setup waits for local HTTPS capabilities');
+    server.http = http.target;
+    server.https = https.target;
+    await server.tcp.listen();
     assert.equal(server.tcp.http.listening, true);
     assert.equal(server.tcp.https.listening, true);
 
