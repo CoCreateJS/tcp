@@ -311,7 +311,13 @@ async function init(server) {
         affinity: staticConfig.affinity ?? null,
         organizationBySocket: new WeakMap(),
         handlers: new Map(),
-        createServer(port, secure = Number(port) === Number(ports.https ?? 443), onConnection, options = {}) {
+        createServer(port, secure = Number(port) === Number(ports.https ?? 443), options = {}, legacyOptions = {}) {
+            if (secure && typeof secure === 'object') {
+                options = secure;
+                secure = Number(port) === Number(ports.https ?? 443);
+            }
+            const onConnection = typeof options === 'function' ? options : undefined;
+            const settings = typeof options === 'function' ? legacyOptions : options;
             const serverPort = Number(port);
             if (!Number.isInteger(serverPort) || serverPort < 0 || serverPort > 65535) {
                 throw new RangeError(`Invalid TCP server port: ${port}`);
@@ -320,13 +326,17 @@ async function init(server) {
                 if (tcp[serverPort].secure !== Boolean(secure)) {
                     throw new Error(`TCP port ${serverPort} is already registered with a different security mode.`);
                 }
-                if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: options.proxy !== false });
+                if (Boolean(tcp[serverPort].raw) !== Boolean(settings.raw))
+                    throw new Error(`TCP port ${serverPort} is already registered with a different listener mode.`);
+                if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: settings.proxy !== false });
                 return tcp[serverPort];
             }
-            const listener = createListener(server, tcp, serverPort, Boolean(secure));
-            if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: options.proxy !== false });
+            const raw = settings.raw === true;
+            const listener = raw ? Net.createServer() : createListener(server, tcp, serverPort, Boolean(secure));
+            if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: settings.proxy !== false });
             listener.port = serverPort;
             listener.secure = Boolean(secure);
+            listener.raw = raw;
             tcp[serverPort] = listener;
             listener.on('listening', reportReadiness);
             listener.on('close', reportReadiness);
