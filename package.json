@@ -1,16 +1,19 @@
 {
   "name": "@cocreate/tcp",
   "version": "1.0.1",
-  "description": "Independent TCP routing, streaming, proxying, and load balancing for CoCreate servers.",
+  "description": "Composable TCP listeners for raw stream routing, bidirectional proxying, TLS and SNI handling, and load balancing across local or remote CoCreate servers.",
   "keywords": [
-    "cocreate",
+    "javascript",
+    "nodejs",
     "tcp",
+    "networking",
     "proxy",
     "load-balancing",
-    "streaming",
     "tls",
     "sni",
-    "server"
+    "streaming",
+    "server",
+    "cocreatejs"
   ],
   "scripts": {
     "start": "webpack --config webpack.config.js --watch",
