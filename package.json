@@ -1,0 +1,45 @@
+{
+  "name": "@cocreate/tcp",
+  "version": "1.0.0",
+  "description": "Independent TCP routing, streaming, proxying, and load balancing for CoCreate servers.",
+  "keywords": [
+    "cocreate",
+    "tcp",
+    "proxy",
+    "load-balancing",
+    "streaming",
+    "tls",
+    "sni",
+    "server"
+  ],
+  "scripts": {
+    "start": "webpack --config webpack.config.js --watch",
+    "build": "NODE_ENV=production webpack --config webpack.config.js",
+    "test": "node --test test/*.test.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "AGPL-3.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CoCreateJS/tcp.git"
+  },
+  "author": "CoCreate LLC",
+  "bugs": {
+    "url": "https://github.com/CoCreateJS/tcp/issues"
+  },
+  "type": "module",
+  "main": "./src/index.js",
+  "homepage": "https://CoCreateJS.com/docs/tcp",
+  "dependencies": {
+    "@cocreate/utils": "^2.0.3"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "funding": {
+    "type": "GitHub Sponsors \u2764",
+    "url": "https://github.com/sponsors/CoCreateJS"
+  }
+}
