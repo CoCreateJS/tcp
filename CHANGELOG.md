@@ -1,3 +1,10 @@
+## [1.0.1](https://github.com/CoCreateJS/tcp/compare/v1.0.0...v1.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* defer TCP binding until HTTP capabilities are ready ([641a6a4](https://github.com/CoCreateJS/tcp/commit/641a6a4d8ded1460e4aae789bafd65fbbcd80fb3))
+
 # 1.0.0 (2026-12-06)
 
 

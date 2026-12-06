@@ -1,6 +1,6 @@
 {
   "name": "@cocreate/tcp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Independent TCP routing, streaming, proxying, and load balancing for CoCreate servers.",
   "keywords": [
     "cocreate",
