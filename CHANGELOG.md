@@ -1,3 +1,10 @@
+## [1.1.1](https://github.com/CoCreateJS/tcp/compare/v1.1.0...v1.1.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* update CoCreate dependency ranges ([c0ddebe](https://github.com/CoCreateJS/tcp/commit/c0ddebee8e4e12c18a71bb6e02cab4bf0f7d9280))
+
 # [1.1.0](https://github.com/CoCreateJS/tcp/compare/v1.0.1...v1.1.0) (2026-12-10)
 
 
