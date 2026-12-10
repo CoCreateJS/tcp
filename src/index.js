@@ -188,9 +188,9 @@ async function loadPeers(server, filter) {
     });
     const peers = response?.object;
     return peers
-        .filter(peer => serverIdentity(peer) && serverIdentity(peer) !== server.id && peer.ip &&
+        .filter(peer => peer.uuid && peer.uuid !== server.id && peer.host &&
             !peer.state?.isDNS && !peer.state?.isProxy)
-        .map(peer => ({ uuid: peer.uuid, ip: peer.ip }));
+        .map(peer => ({ uuid: peer.uuid, hostname: `${peer.uuid}.${peer.host}` }));
 }
 
 function forwardConnection(server, client, port, peers) {
@@ -208,7 +208,7 @@ function forwardConnection(server, client, port, peers) {
             return;
         }
 
-        const upstream = Net.connect(port, peer.ip);
+        const upstream = Net.connect(port, peer.hostname);
         activeUpstream = upstream;
         let connected = false;
         let failed = false;
