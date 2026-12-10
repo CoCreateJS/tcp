@@ -1,6 +1,6 @@
 {
   "name": "@cocreate/tcp",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Composable TCP listeners for raw stream routing, bidirectional proxying, TLS and SNI handling, and load balancing across local or remote CoCreate servers.",
   "keywords": [
     "javascript",

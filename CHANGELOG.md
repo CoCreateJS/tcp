@@ -1,3 +1,17 @@
+# [1.1.0](https://github.com/CoCreateJS/tcp/compare/v1.0.1...v1.1.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* read listener ports from config ([65cccb1](https://github.com/CoCreateJS/tcp/commit/65cccb19de726c4ca9b43a028a665d1e9209b3e3))
+* update dependencies and release automation ([f2936e7](https://github.com/CoCreateJS/tcp/commit/f2936e7162064cfc6f5fa3d52afa91c1ae463daf))
+
+
+### Features
+
+* register TCP listeners by port ([21c9b23](https://github.com/CoCreateJS/tcp/commit/21c9b23aa4d1d21a84fa531c2399d153584e07c6))
+* **tcp:** expose raw native listeners ([4f6d416](https://github.com/CoCreateJS/tcp/commit/4f6d416ccc578afac1992bd7f32603b473a053fe))
+
 ## [1.0.1](https://github.com/CoCreateJS/tcp/compare/v1.0.0...v1.0.1) (2026-12-06)
 
 
