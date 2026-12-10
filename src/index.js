@@ -1,7 +1,6 @@
 import { dotNotationToObject, serverIdentity } from '@cocreate/utils';
 import Net from 'node:net';
 
-const BIND_IP = process.env.BIND_IP || '0.0.0.0';
 const CONNECT_TIMEOUT = 5000;
 const CLIENT_HELLO_TIMEOUT = 5000;
 const CLIENT_HELLO_MAX_BYTES = 64 * 1024;
