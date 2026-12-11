@@ -353,7 +353,7 @@ async function init(server) {
     };
 
     const reportReadiness = () => {
-        const listeners = getNativeServers(tcp);
+        const listeners = getNativeServers(tcp).filter(listener => !listener.raw && !listener.managedByDns);
         if (!listeners.length) return;
         const listening = listeners.every(listener => listener.listening);
         if (listening === tcp.reportedListening) return;
@@ -416,7 +416,7 @@ async function init(server) {
         await stop();
     });
     // Standalone callers without a composition lifecycle can start immediately.
-    if (server.isWorker === undefined && server.isPrimary === undefined) await start();
+    if (typeof server.on !== 'function' || (server.isWorker === undefined && server.isPrimary === undefined)) await start();
     return tcp;
 }
 
