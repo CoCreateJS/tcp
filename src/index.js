@@ -1,4 +1,4 @@
-import { dotNotationToObject, serverIdentity } from '@cocreate/utils';
+import { dotNotationToObject } from '@cocreate/utils';
 import Net from 'node:net';
 
 const CONNECT_TIMEOUT = 5000;
