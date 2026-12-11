@@ -124,7 +124,8 @@ export function readClientHelloServerName(socket, { timeoutMs = CLIENT_HELLO_TIM
             if (settled) return;
             settled = true;
             cleanup();
-            socket.pause();
+            if (tcp.cordoned) return socket.destroy();
+        socket.pause();
             const initialBytes = Buffer.concat(chunks, size);
             if (initialBytes.length && !socket.destroyed) socket.unshift(initialBytes);
             resolve(serverName);
@@ -315,10 +316,13 @@ async function init(server) {
     const tcpConfig = dotNotationToObject(staticConfig, { ...DEFAULT_TCP_CONFIG });
     const tcp = {
         config: tcpConfig,
+        enabled: isWorker && tcpConfig.enabled !== false,
+        cordoned: false,
         affinity: staticConfig.affinity ?? null,
         organizationBySocket: new WeakMap(),
         handlers: new Map(),
         createServer(port, secure = Number(port) === Number(ports.https ?? 443), options = {}, legacyOptions = {}) {
+            if (!tcp.enabled) throw new Error('TCP is disabled.');
             if (secure && typeof secure === 'object') {
                 options = secure;
                 secure = Number(port) === Number(ports.https ?? 443);
@@ -341,6 +345,13 @@ async function init(server) {
             const raw = settings.raw === true;
             const listener = raw ? Net.createServer() : createListener(server, tcp, serverPort, Boolean(secure));
             if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: settings.proxy !== false });
+            if (raw) {
+                const emit = listener.emit;
+                listener.emit = function (event, ...args) {
+                    if (event === 'connection' && tcp.cordoned) { args[0].destroy(); return true; }
+                    return emit.call(this, event, ...args);
+                };
+            }
             listener.port = serverPort;
             listener.secure = Boolean(secure);
             listener.raw = raw;
@@ -373,7 +384,6 @@ async function init(server) {
         for (const [port, secure] of configured) tcp.createServer(port, secure);
     }
     const listeners = () => getNativeServers(tcp).filter(listener => !listener.raw && !listener.managedByDns);
-    let cordoned = false;
     let pending = Promise.resolve();
     const serialize = action => {
         const next = pending.then(action);
@@ -381,7 +391,7 @@ async function init(server) {
         return next;
     };
     const start = () => serialize(async () => {
-        if (!isWorker || cordoned) return;
+        if (!tcp.enabled) return;
         await Promise.all(listeners().map(listener => {
             if (listener.listening) return;
             return new Promise((resolve, reject) => {
@@ -400,8 +410,7 @@ async function init(server) {
             server.emit?.('edgeListenerClosing', { listener });
         }))));
     const onCordon = ({ value }) => {
-        cordoned = Boolean(value);
-        return cordoned ? stop() : start();
+        tcp.cordoned = Boolean(value);
     };
     tcp.start = start;
     tcp.stop = stop;
@@ -410,7 +419,7 @@ async function init(server) {
         server.on('server.ready', start);
     }
     (server.shutdownHandlers ??= new Set()).add(async () => {
-        cordoned = true;
+        tcp.cordoned = true;
         server.off?.('state.cordon', onCordon);
         server.off?.('server.ready', start);
         await stop();
