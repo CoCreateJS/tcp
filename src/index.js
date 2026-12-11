@@ -175,7 +175,7 @@ export async function inspectOrganizationAffinity(server, socket, config = serve
 
 function resolveTcpConfig(server, staticConfig) {
     const config = dotNotationToObject(structuredClone(staticConfig), { ...DEFAULT_TCP_CONFIG });
-    return server.config.query('tcp').then(dynamic => dotNotationToObject(dynamic || {}, config));
+    return Promise.resolve(server.config?.query?.('tcp')).then(dynamic => dotNotationToObject(dynamic || {}, config));
 }
 
 async function loadPeers(server, filter) {
@@ -304,12 +304,14 @@ function createListener(server, tcp, port, secure) {
 async function init(server) {
     if (!server) throw new TypeError('TCP.init requires a server instance.');
 
-    const configuredProxy = server.config.get('isProxy');
+    const isWorker = server.isWorker ?? true;
+    const isPrimary = server.isPrimary ?? true;
+    const configuredProxy = server.config?.get?.('isProxy');
     if ((server.isProxy === undefined || server.isProxy === null) && configuredProxy !== undefined && configuredProxy !== null)
         server.isProxy = configuredProxy === true || configuredProxy === 'true';
 
-    const ports = server.config.get('ports') || {};
-    const staticConfig = server.config.get('tcp') || {};
+    const ports = server.config?.get?.('ports') || {};
+    const staticConfig = server.config?.get?.('tcp') || {};
     const tcpConfig = dotNotationToObject(staticConfig, { ...DEFAULT_TCP_CONFIG });
     const tcp = {
         config: tcpConfig,
@@ -358,18 +360,63 @@ async function init(server) {
         // The first listener can open before the second during worker startup.
         if (!listening && tcp.reportedListening === undefined) return;
         tcp.reportedListening = listening;
-        if (process.connected && server.send) {
+        if (!isPrimary && isWorker && process.connected && server.send) {
             Promise.resolve(server.send({ execute: 'worker.listening', state: listening }))
                 .catch(error => console.error('[@cocreate/tcp] Failed to report worker listener state:', error.message));
         }
     };
-    if (tcpConfig.enabled !== false) {
+    if (isWorker && tcpConfig.enabled !== false) {
         const configured = new Map([
             [Number(ports.http ?? 80), false],
             [Number(ports.https ?? 443), true]
         ]);
         for (const [port, secure] of configured) tcp.createServer(port, secure);
     }
+    const listeners = () => getNativeServers(tcp).filter(listener => !listener.raw && !listener.managedByDns);
+    let cordoned = false;
+    let pending = Promise.resolve();
+    const serialize = action => {
+        const next = pending.then(action);
+        pending = next.catch(() => {});
+        return next;
+    };
+    const start = () => serialize(async () => {
+        if (!isWorker || cordoned) return;
+        await Promise.all(listeners().map(listener => {
+            if (listener.listening) return;
+            return new Promise((resolve, reject) => {
+                const onError = error => { listener.off('listening', onListening); reject(error); };
+                const onListening = () => { listener.off('error', onError); resolve(); };
+                listener.once('error', onError);
+                listener.once('listening', onListening);
+                try { listener.listen(listener.port, listener.options?.address || process.env.BIND_IP || server.bindIp || '0.0.0.0'); }
+                catch (error) { listener.off('error', onError); listener.off('listening', onListening); reject(error); }
+            });
+        }));
+    });
+    const stop = () => serialize(() => Promise.all(listeners().filter(listener => listener.listening).map(listener =>
+        new Promise((resolve, reject) => {
+            listener.close(error => error ? reject(error) : resolve());
+            server.emit?.('edgeListenerClosing', { listener });
+        }))));
+    const onCordon = ({ value }) => {
+        cordoned = Boolean(value);
+        return cordoned ? stop() : start();
+    };
+    tcp.start = start;
+    tcp.stop = stop;
+    if (typeof server.on === 'function') {
+        server.on('state.cordon', onCordon);
+        server.on('server.ready', start);
+    }
+    (server.shutdownHandlers ??= new Set()).add(async () => {
+        cordoned = true;
+        server.off?.('state.cordon', onCordon);
+        server.off?.('server.ready', start);
+        await stop();
+    });
+    // Standalone callers without a composition lifecycle can start immediately.
+    if (server.isWorker === undefined && server.isPrimary === undefined) await start();
     return tcp;
 }
 
