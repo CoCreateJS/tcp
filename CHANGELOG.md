@@ -1,3 +1,12 @@
+## [1.1.2](https://github.com/CoCreateJS/tcp/compare/v1.1.1...v1.1.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* apply configured proxy role consistently to TCP forwarding ([9dc5864](https://github.com/CoCreateJS/tcp/commit/9dc586467164cb0ef44c0af842f63d1e9a653aa5))
+* preserve explicitly configured TCP proxy mode ([a6d9f73](https://github.com/CoCreateJS/tcp/commit/a6d9f73824fead0943586961b89af0228eb43be6))
+* support TCP startup without events and isolate readiness from DNS ([9348622](https://github.com/CoCreateJS/tcp/commit/9348622b7828efcb6b31fb9ad5bfd376eab9dd01))
+
 ## [1.1.1](https://github.com/CoCreateJS/tcp/compare/v1.1.0...v1.1.1) (2026-12-10)
 
 
