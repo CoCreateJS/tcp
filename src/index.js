@@ -1,5 +1,5 @@
 import { dotNotationToObject } from '@cocreate/utils';
-import Net from 'node:net';
+import net from 'node:net';
 
 const CONNECT_TIMEOUT = 5000;
 const CLIENT_HELLO_TIMEOUT = 5000;
@@ -179,9 +179,9 @@ export async function* resolveProxyDestinations(server, proxy) {
 function forwardDestination(client, port, hostname) {
     return new Promise(resolve => {
         if (client.destroyed) return resolve(false);
-        const upstream = Net.connect(port, hostname);
+        const upstream = net.connect(port, hostname);
         let connected = false;
-        const timeout = setTimeout(() => upstream.destroy(new Error('Peer connection timed out.')), CONNECT_TIMEOUT);
+        const timeout = setTimeout(() => upstream.destroy(new Error('Destination connection timed out.')), CONNECT_TIMEOUT);
         timeout.unref?.();
         const onClientClose = () => upstream.destroy();
         client.once('close', onClientClose);
@@ -210,7 +210,7 @@ function forwardDestination(client, port, hostname) {
 }
 
 function createListener(server, tcp, port, secure) {
-    return Net.createServer(socket => {
+    return net.createServer(socket => {
         socket.pause();
         const onError = () => {};
         socket.on('error', onError);
@@ -228,7 +228,7 @@ function createListener(server, tcp, port, secure) {
                     if (!application) return socket.destroy();
                     application.emit('connection', socket);
                 };
-                if (registeredHandler?.proxy === false) return local();
+                if (registeredHandler?.proxy === false) return tcp.cordoned ? socket.destroy() : local();
 
                 let payload = {};
                 if (secure) {
@@ -274,15 +274,14 @@ function createListener(server, tcp, port, secure) {
     });
 }
 
-/** Creates port-keyed public TCP listeners and routes accepted sockets locally or to peers. */
+/** Creates port-keyed public TCP listeners and routes accepted sockets to configured destinations. */
 async function init(server) {
     if (!server) throw new TypeError('TCP.init requires a server instance.');
 
     const isWorker = server.isWorker ?? true;
     const isPrimary = server.isPrimary ?? true;
     const ports = server.config?.get?.('ports') || {};
-    const staticConfig = server.config?.get?.('tcp') || {};
-    const tcpConfig = dotNotationToObject(structuredClone(staticConfig), structuredClone(DEFAULT_TCP_CONFIG));
+    const tcpConfig = dotNotationToObject(structuredClone(server.config?.get?.('tcp') || {}), structuredClone(DEFAULT_TCP_CONFIG));
     const tcp = {
         config: tcpConfig,
         enabled: isWorker && tcpConfig.enabled !== false,
@@ -310,7 +309,7 @@ async function init(server) {
                 return tcp[serverPort];
             }
             const raw = settings.raw === true;
-            const listener = raw ? Net.createServer() : createListener(server, tcp, serverPort, Boolean(secure));
+            const listener = raw ? net.createServer() : createListener(server, tcp, serverPort, Boolean(secure));
             if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: settings.proxy !== false });
             if (raw) {
                 const emit = listener.emit;
