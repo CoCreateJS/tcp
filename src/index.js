@@ -365,7 +365,7 @@ async function init(server) {
                 const onListening = () => { listener.off('error', onError); resolve(); };
                 listener.once('error', onError);
                 listener.once('listening', onListening);
-                try { listener.listen(listener.port, listener.options?.address || server.config?.get?.('bindIp') || '0.0.0.0'); }
+                try { listener.listen(listener.port, listener.options?.address || server?.localIp || '0.0.0.0'); }
                 catch (error) { listener.off('error', onError); listener.off('listening', onListening); reject(error); }
             });
         }));
