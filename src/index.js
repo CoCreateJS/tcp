@@ -184,36 +184,17 @@ export async function resolveOrganizationForHost(server, host) {
     }
 }
 
-async function resolveTcpConfig(server, staticConfig) {
-    const config = dotNotationToObject(structuredClone(staticConfig), structuredClone(DEFAULT_TCP_CONFIG));
-    const dynamic = await server.config?.query?.('tcp');
-    const combined = dotNotationToObject(dynamic || {}, config);
-    return typeof server.evaluate === 'function'
-        ? await server.evaluate({ executeAST: combined })
-        : combined;
+async function resolveTcpConfig(server, staticConfig, payload) {
+    const config = dotNotationToObject(await server.config?.query?.('tcp') || {}, structuredClone(staticConfig));
+    return server.evaluate({ executeAST: config, payload });
 }
 
-/** Resolve configured destinations lazily, preserving query and result order. */
-export async function* resolveProxyDestinations(server, proxy, payload = {}) {
-    if (!Array.isArray(proxy)) throw new TypeError('TCP proxy configuration must be an array.');
-    for (const entry of proxy) {
-        const query = typeof server.evaluate === 'function'
-            ? await server.evaluate({ executeAST: structuredClone(entry), payload })
-            : structuredClone(entry);
-        if (!query || typeof query !== 'object' || Array.isArray(query))
-            throw new TypeError('TCP proxy query must resolve to an execution envelope.');
-        if (['organizationId', 'host'].some(key => query[key] != null &&
-            (typeof query[key] !== 'string' || !query[key] || query[key].startsWith('
+/** Execute ordered routing queries without imposing a platform scope. */
+export async function* resolveProxyDestinations(server, proxy) {
+    for (const query of proxy) {
         const response = await server.db.execute(query);
-        if (response?.error?.length) throw new Error('TCP proxy query failed.');
-        const destinations = response?.object;
-        if (Array.isArray(destinations)) {
-            for (const destination of destinations) {
-                if (destination && typeof destination === 'object') yield destination;
-            }
-        } else if (destinations && typeof destinations === 'object') {
-            yield destinations;
-        }
+        if (response?.success === false || response?.error?.length) throw new Error('TCP routing query failed.');
+        yield* response.object || [];
     }
 }
 
@@ -260,8 +241,6 @@ function createListener(server, tcp, port, secure) {
 
         void (async () => {
             try {
-                const config = await resolveTcpConfig(server, tcp.config);
-                if (!isAvailable()) return;
                 const registeredHandler = tcp.handlers.get(port);
 
                 const local = () => {
@@ -271,10 +250,8 @@ function createListener(server, tcp, port, secure) {
                     if (!application) return socket.destroy();
                     application.emit('connection', socket);
                 };
-                const mustProxy = () => server.isProxy === true ||
-                    (server.isProxy !== false && server.state?.isProxy);
-                if (registeredHandler?.proxy === false ||
-                    (!server.db?.execute && !mustProxy())) return local();
+                const mustProxy = () => server.state?.isProxy;
+                if (registeredHandler?.proxy === false) return local();
 
                 let payload = {};
                 if (secure) {
@@ -286,7 +263,8 @@ function createListener(server, tcp, port, secure) {
                     }
                 }
 
-                for await (const destination of resolveProxyDestinations(server, config.proxy, payload)) {
+                const config = await resolveTcpConfig(server, tcp.config, payload);
+                for await (const destination of resolveProxyDestinations(server, config.proxy)) {
                     if (!isAvailable()) return;
                     const serverId = destination.serverId ?? destination.uuid;
                     if (!serverId) continue;
@@ -324,259 +302,6 @@ async function init(server) {
 
     const isWorker = server.isWorker ?? true;
     const isPrimary = server.isPrimary ?? true;
-    const configuredProxy = server.config?.get?.('isProxy');
-    if ((server.isProxy === undefined || server.isProxy === null) && configuredProxy !== undefined && configuredProxy !== null)
-        server.isProxy = configuredProxy === true || configuredProxy === 'true';
-
-    const ports = server.config?.get?.('ports') || {};
-    const staticConfig = server.config?.get?.('tcp') || {};
-    const tcpConfig = dotNotationToObject(structuredClone(staticConfig), structuredClone(DEFAULT_TCP_CONFIG));
-    const tcp = {
-        config: tcpConfig,
-        enabled: isWorker && tcpConfig.enabled !== false,
-        cordoned: false,
-        handlers: new Map(),
-        createServer(port, secure = Number(port) === Number(ports.https ?? 443), options = {}, legacyOptions = {}) {
-            if (!tcp.enabled) throw new Error('TCP is disabled.');
-            if (secure && typeof secure === 'object') {
-                options = secure;
-                secure = Number(port) === Number(ports.https ?? 443);
-            }
-            const onConnection = typeof options === 'function' ? options : undefined;
-            const settings = typeof options === 'function' ? legacyOptions : options;
-            const serverPort = Number(port);
-            if (!Number.isInteger(serverPort) || serverPort < 0 || serverPort > 65535) {
-                throw new RangeError(`Invalid TCP server port: ${port}`);
-            }
-            if (tcp[serverPort]) {
-                if (tcp[serverPort].secure !== Boolean(secure)) {
-                    throw new Error(`TCP port ${serverPort} is already registered with a different security mode.`);
-                }
-                if (Boolean(tcp[serverPort].raw) !== Boolean(settings.raw))
-                    throw new Error(`TCP port ${serverPort} is already registered with a different listener mode.`);
-                if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: settings.proxy !== false });
-                return tcp[serverPort];
-            }
-            const raw = settings.raw === true;
-            const listener = raw ? Net.createServer() : createListener(server, tcp, serverPort, Boolean(secure));
-            if (typeof onConnection === 'function') tcp.handlers.set(serverPort, { onConnection, proxy: settings.proxy !== false });
-            if (raw) {
-                const emit = listener.emit;
-                listener.emit = function (event, ...args) {
-                    if (event === 'connection' && tcp.cordoned) { args[0].destroy(); return true; }
-                    return emit.call(this, event, ...args);
-                };
-            }
-            listener.port = serverPort;
-            listener.secure = Boolean(secure);
-            listener.raw = raw;
-            tcp[serverPort] = listener;
-            listener.on('listening', reportReadiness);
-            listener.on('close', reportReadiness);
-            listener.on('error', error => console.error(`[@cocreate/tcp] Listener on ${serverPort} failed:`, error.message));
-            return listener;
-        }
-    };
-
-    const reportReadiness = () => {
-        const listeners = getNativeServers(tcp).filter(listener => !listener.raw && !listener.managedByDns);
-        if (!listeners.length) return;
-        const listening = listeners.every(listener => listener.listening);
-        if (listening === tcp.reportedListening) return;
-        // The first listener can open before the second during worker startup.
-        if (!listening && tcp.reportedListening === undefined) return;
-        tcp.reportedListening = listening;
-        if (!isPrimary && isWorker && process.connected && server.send) {
-            Promise.resolve(server.send({ execute: 'worker.listening', state: listening }))
-                .catch(error => console.error('[@cocreate/tcp] Failed to report worker listener state:', error.message));
-        }
-    };
-    if (isWorker && tcpConfig.enabled !== false) {
-        const configured = new Map([
-            [Number(ports.http ?? 80), false],
-            [Number(ports.https ?? 443), true]
-        ]);
-        for (const [port, secure] of configured) tcp.createServer(port, secure);
-    }
-    const listeners = () => getNativeServers(tcp).filter(listener => !listener.raw && !listener.managedByDns);
-    let pending = Promise.resolve();
-    const serialize = action => {
-        const next = pending.then(action);
-        pending = next.catch(() => {});
-        return next;
-    };
-    const start = () => serialize(async () => {
-        if (!tcp.enabled) return;
-        await Promise.all(listeners().map(listener => {
-            if (listener.listening) return;
-            return new Promise((resolve, reject) => {
-                const onError = error => { listener.off('listening', onListening); reject(error); };
-                const onListening = () => { listener.off('error', onError); resolve(); };
-                listener.once('error', onError);
-                listener.once('listening', onListening);
-                try { listener.listen(listener.port, listener.options?.address || process.env.BIND_IP || server.bindIp || '0.0.0.0'); }
-                catch (error) { listener.off('error', onError); listener.off('listening', onListening); reject(error); }
-            });
-        }));
-    });
-    const stop = () => serialize(() => Promise.all(listeners().filter(listener => listener.listening).map(listener =>
-        new Promise((resolve, reject) => {
-            listener.close(error => error ? reject(error) : resolve());
-            server.emit?.('edgeListenerClosing', { listener });
-        }))));
-    const onCordon = ({ value }) => {
-        tcp.cordoned = Boolean(value);
-    };
-    tcp.start = start;
-    tcp.stop = stop;
-    if (typeof server.on === 'function') {
-        server.on('state.cordon', onCordon);
-        server.on('server.ready', start);
-    }
-    (server.shutdownHandlers ??= new Set()).add(async () => {
-        tcp.cordoned = true;
-        server.off?.('state.cordon', onCordon);
-        server.off?.('server.ready', start);
-        await stop();
-    });
-    // Standalone callers without a composition lifecycle can start immediately.
-    if (typeof server.on !== 'function' || (server.isWorker === undefined && server.isPrimary === undefined)) await start();
-    return tcp;
-}
-
-function getNativeServers(registry) {
-    return Object.entries(registry || {})
-        .filter(([key, value]) => /^\d+$/.test(key) && value && typeof value.listen === 'function')
-        .map(([, value]) => value);
-}
-
-export default { init };
-)))) continue;
-        if (['organizationId', 'host'].some(key => Object.hasOwn(entry, key) && query[key] == null)) continue;
-        const response = await server.db.execute(query);
-        if (response?.error?.length) throw new Error('TCP proxy query failed.');
-        const destinations = response?.object;
-        if (Array.isArray(destinations)) {
-            for (const destination of destinations) {
-                if (destination && typeof destination === 'object') yield destination;
-            }
-        } else if (destinations && typeof destinations === 'object') {
-            yield destinations;
-        }
-    }
-}
-
-function forwardDestination(client, port, hostname) {
-    return new Promise(resolve => {
-        if (client.destroyed) return resolve(false);
-        const upstream = Net.connect(port, hostname);
-        let connected = false;
-        const timeout = setTimeout(() => upstream.destroy(new Error('Peer connection timed out.')), CONNECT_TIMEOUT);
-        timeout.unref?.();
-        const onClientClose = () => upstream.destroy();
-        client.once('close', onClientClose);
-        client.on('error', onClientClose);
-        upstream.once('connect', () => {
-            clearTimeout(timeout);
-            connected = true;
-            if (client.destroyed) upstream.destroy();
-            else {
-                client.pipe(upstream);
-                upstream.pipe(client);
-            }
-            resolve(true);
-        });
-        upstream.on('error', () => {
-            if (connected) client.destroy();
-        });
-        upstream.once('close', () => {
-            clearTimeout(timeout);
-            client.off('close', onClientClose);
-            client.off('error', onClientClose);
-            if (!connected) resolve(false);
-            else if (!client.destroyed) client.destroy();
-        });
-    });
-}
-
-function createListener(server, tcp, port, secure) {
-    return Net.createServer(socket => {
-        socket.pause();
-        const onError = () => {};
-        socket.on('error', onError);
-        const isAvailable = () => !socket.destroyed && !socket.readableEnded && !socket.writableEnded;
-        const release = () => socket.off('error', onError);
-
-        void (async () => {
-            try {
-                const config = await resolveTcpConfig(server, tcp.config);
-                if (!isAvailable()) return;
-                const registeredHandler = tcp.handlers.get(port);
-
-                const local = () => {
-                    release();
-                    if (registeredHandler?.onConnection) return registeredHandler.onConnection(socket);
-                    const application = server.http?.[port];
-                    if (!application) return socket.destroy();
-                    application.emit('connection', socket);
-                };
-                const mustProxy = () => server.isProxy === true ||
-                    (server.isProxy !== false && server.state?.isProxy);
-                if (registeredHandler?.proxy === false ||
-                    (!server.db?.execute && !mustProxy())) return local();
-
-                let payload = {};
-                if (secure) {
-                    const host = await readClientHelloServerName(socket);
-                    if (!isAvailable()) return;
-                    if (host) {
-                        const organization = await resolveOrganizationForHost(server, host);
-                        payload = organization || { host };
-                    }
-                }
-
-                for await (const destination of resolveProxyDestinations(server, config.proxy, payload)) {
-                    if (!isAvailable()) return;
-                    const serverId = destination.serverId ?? destination.uuid;
-                    if (!serverId) continue;
-                    const workerId = destination.workerId;
-                    const sameServer = serverId === server.id;
-                    if (sameServer && mustProxy()) continue;
-                    if (sameServer && (workerId == null || workerId === server.workerId)) {
-                        if (!tcp.cordoned) return local();
-                        continue;
-                    }
-                    const workerPort = Number(destination.workerHttpsPort);
-                    if (workerId != null && (!secure || !Number.isInteger(workerPort) ||
-                        workerPort < 1 || workerPort > 65535)) continue;
-                    if (!sameServer && !destination.host) continue;
-                    const hostname = sameServer ? '127.0.0.1' : `${serverId}.${destination.host}`;
-                    if (await forwardDestination(socket, workerId == null ? port : workerPort, hostname)) {
-                        release();
-                        return;
-                    }
-                }
-                socket.destroy();
-            } catch (error) {
-                console.error('[@cocreate/tcp] TCP connection setup failed:', error.message);
-                if (isAvailable()) socket.destroy();
-            } finally {
-                if (!isAvailable()) release();
-            }
-        })();
-    });
-}
-
-/** Creates port-keyed public TCP listeners and routes accepted sockets locally or to peers. */
-async function init(server) {
-    if (!server) throw new TypeError('TCP.init requires a server instance.');
-
-    const isWorker = server.isWorker ?? true;
-    const isPrimary = server.isPrimary ?? true;
-    const configuredProxy = server.config?.get?.('isProxy');
-    if ((server.isProxy === undefined || server.isProxy === null) && configuredProxy !== undefined && configuredProxy !== null)
-        server.isProxy = configuredProxy === true || configuredProxy === 'true';
-
     const ports = server.config?.get?.('ports') || {};
     const staticConfig = server.config?.get?.('tcp') || {};
     const tcpConfig = dotNotationToObject(structuredClone(staticConfig), structuredClone(DEFAULT_TCP_CONFIG));
