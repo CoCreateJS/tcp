@@ -155,8 +155,7 @@ export function readClientHelloServerName(socket, { timeoutMs = CLIENT_HELLO_TIM
             if (settled) return;
             settled = true;
             cleanup();
-            if (tcp.cordoned) return socket.destroy();
-        socket.pause();
+            socket.pause();
             const initialBytes = Buffer.concat(chunks, size);
             if (initialBytes.length && !socket.destroyed) socket.unshift(initialBytes);
             resolve(serverName);
@@ -223,81 +222,53 @@ export async function* resolveProxyDestinations(server, proxy, payload = {}) {
             : structuredClone(entry);
         if (!query || typeof query !== 'object' || Array.isArray(query))
             throw new TypeError('TCP proxy query must resolve to an execution envelope.');
-        // Never let missing tenant context become an implicit DB scope.
         if (typeof query.organizationId !== 'string' || !query.organizationId ||
-            query.organizationId.startsWith('
-    const response = await server.db.execute({
-        execute: 'db.object.read',
-        array: 'servers',
-        filter,
-        organizationId: server.organizationId,
-        host: server.host
-    });
-    const peers = response?.object;
-    return peers
-        .filter(peer => peer.uuid && peer.uuid !== server.id && peer.host &&
-            !peer.state?.isDNS && !peer.state?.isProxy)
-        .map(peer => ({ uuid: peer.uuid, hostname: `${peer.uuid}.${peer.host}` }));
+            query.organizationId.startsWith('$') ||
+            typeof query.host !== 'string' || !query.host || query.host.startsWith('$')) continue;
+        const response = await server.db.execute(query);
+        if (response?.error?.length) throw new Error('TCP proxy query failed.');
+        const destinations = response?.object;
+        if (Array.isArray(destinations)) {
+            for (const destination of destinations) {
+                if (destination && typeof destination === 'object') yield destination;
+            }
+        } else if (destinations && typeof destinations === 'object') {
+            yield destinations;
+        }
+    }
 }
 
-function forwardConnection(server, client, port, peers) {
-    let index = 0;
-    let activeUpstream;
-
-    client.once('close', () => activeUpstream?.destroy());
-    client.on('error', () => activeUpstream?.destroy());
-
-    const tryNextPeer = () => {
-        if (client.destroyed) return;
-        const peer = peers[index++];
-        if (!peer) {
-            client.destroy();
-            return;
-        }
-
-        const upstream = Net.connect(port, peer.hostname);
-        activeUpstream = upstream;
+function forwardDestination(client, port, hostname) {
+    return new Promise(resolve => {
+        if (client.destroyed) return resolve(false);
+        const upstream = Net.connect(port, hostname);
         let connected = false;
-        let failed = false;
         const timeout = setTimeout(() => upstream.destroy(new Error('Peer connection timed out.')), CONNECT_TIMEOUT);
         timeout.unref?.();
-
-        const failAttempt = () => {
-            if (connected || failed) return;
-            failed = true;
-            clearTimeout(timeout);
-            upstream.destroy();
-            tryNextPeer();
-        };
-
+        const onClientClose = () => upstream.destroy();
+        client.once('close', onClientClose);
+        client.on('error', onClientClose);
         upstream.once('connect', () => {
+            clearTimeout(timeout);
             connected = true;
-            clearTimeout(timeout);
-            if (client.destroyed) {
-                upstream.destroy();
-                return;
+            if (client.destroyed) upstream.destroy();
+            else {
+                client.pipe(upstream);
+                upstream.pipe(client);
             }
-            client.pipe(upstream);
-            upstream.pipe(client);
+            resolve(true);
         });
-
         upstream.on('error', () => {
-            clearTimeout(timeout);
-            if (!connected) {
-                failAttempt();
-            } else {
-                client.destroy();
-            }
+            if (connected) client.destroy();
         });
-
         upstream.once('close', () => {
             clearTimeout(timeout);
-            if (!connected && !client.destroyed) failAttempt();
+            client.off('close', onClientClose);
+            client.off('error', onClientClose);
+            if (!connected) resolve(false);
+            else if (!client.destroyed) client.destroy();
         });
-
-    };
-
-    tryNextPeer();
+    });
 }
 
 function createListener(server, tcp, port, secure) {
@@ -314,29 +285,52 @@ function createListener(server, tcp, port, secure) {
                 if (!isAvailable()) return;
                 const registeredHandler = tcp.handlers.get(port);
 
-                if (registeredHandler?.proxy !== false && (server.isProxy === true || (server.isProxy !== false && server.state?.isProxy))) {
-                    const peers = await loadPeers(server, config.filter);
-                    if (!isAvailable()) return;
+                const local = () => {
                     release();
-                    forwardConnection(server, socket, port, peers);
-                    return;
+                    if (registeredHandler?.onConnection) return registeredHandler.onConnection(socket);
+                    const application = server.http?.[port];
+                    if (!application) return socket.destroy();
+                    application.emit('connection', socket);
+                };
+                const mustProxy = () => server.isProxy === true ||
+                    (server.isProxy !== false && server.state?.isProxy);
+                if (registeredHandler?.proxy === false ||
+                    (!server.db?.execute && !mustProxy())) return local();
+
+                let payload = {};
+                if (secure) {
+                    const host = await readClientHelloServerName(socket);
+                    if (!isAvailable()) return;
+                    if (host) {
+                        const organization = await resolveOrganizationForHost(server, host);
+                        payload = organization || { host };
+                        if (organization && config.affinity === 'organization')
+                            tcp.organizationBySocket.set(socket, organization);
+                    }
                 }
 
-                if (secure && config.affinity === 'organization') {
-                    await inspectOrganizationAffinity(server, socket, config, tcp);
+                for await (const destination of resolveProxyDestinations(server, config.proxy, payload)) {
                     if (!isAvailable()) return;
+                    const serverId = destination.serverId ?? destination.uuid;
+                    if (!serverId) continue;
+                    const workerId = destination.workerId;
+                    const sameServer = serverId === server.id;
+                    if (sameServer && mustProxy()) continue;
+                    if (sameServer && (workerId == null || workerId === server.workerId)) {
+                        if (!tcp.cordoned) return local();
+                        continue;
+                    }
+                    const workerPort = Number(destination.workerHttpsPort);
+                    if (workerId != null && (!secure || !Number.isInteger(workerPort) ||
+                        workerPort < 1 || workerPort > 65535)) continue;
+                    if (!sameServer && !destination.host) continue;
+                    const hostname = sameServer ? '127.0.0.1' : `${serverId}.${destination.host}`;
+                    if (await forwardDestination(socket, workerId == null ? port : workerPort, hostname)) {
+                        release();
+                        return;
+                    }
                 }
-                release();
-                if (registeredHandler?.onConnection) {
-                    registeredHandler.onConnection(socket);
-                    return;
-                }
-                const application = server.http?.[port];
-                if (!application) {
-                    socket.destroy();
-                    return;
-                }
-                application.emit('connection', socket);
+                socket.destroy();
             } catch (error) {
                 console.error('[@cocreate/tcp] TCP connection setup failed:', error.message);
                 if (isAvailable()) socket.destroy();
