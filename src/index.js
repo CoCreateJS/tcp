@@ -167,28 +167,6 @@ export function readClientHelloServerName(socket, { timeoutMs = CLIENT_HELLO_TIM
     });
 }
 
-/** Resolve an SNI hostname through the existing organization CRUD helper. */
-export async function resolveOrganizationForHost(server, host) {
-    if (!host || typeof server?.db?.getOrganization !== 'function') return null;
-    try {
-        let organization = await server.db.getOrganization({ host });
-        if (organization?.object) {
-            organization = Array.isArray(organization.object) ? organization.object[0] : organization.object;
-        } else if (Array.isArray(organization)) {
-            organization = organization[0];
-        }
-        return organization?.uuid ? { host, organizationId: String(organization.uuid) } : null;
-    } catch (error) {
-        console.error('[@cocreate/tcp] Failed to resolve organization for TCP connection:', error.message);
-        return null;
-    }
-}
-
-async function resolveTcpConfig(server, staticConfig, payload) {
-    const config = dotNotationToObject(await server.config?.query?.('tcp') || {}, structuredClone(staticConfig));
-    return server.evaluate({ executeAST: config, payload });
-}
-
 /** Execute ordered routing queries without imposing a platform scope. */
 export async function* resolveProxyDestinations(server, proxy) {
     for (const query of proxy) {
@@ -250,7 +228,6 @@ function createListener(server, tcp, port, secure) {
                     if (!application) return socket.destroy();
                     application.emit('connection', socket);
                 };
-                const mustProxy = () => server.state?.isProxy;
                 if (registeredHandler?.proxy === false) return local();
 
                 let payload = {};
@@ -258,19 +235,20 @@ function createListener(server, tcp, port, secure) {
                     const host = await readClientHelloServerName(socket);
                     if (!isAvailable()) return;
                     if (host) {
-                        const organization = await resolveOrganizationForHost(server, host);
-                        payload = organization || { host };
+                        const organization = await server.db.getOrganization({ host });
+                        payload = { host, organizationId: organization.uuid };
                     }
                 }
 
-                const config = await resolveTcpConfig(server, tcp.config, payload);
+                let config = dotNotationToObject(await server.config.query('tcp') || {}, structuredClone(tcp.config));
+                config = await server.evaluate({ executeAST: config, payload });
                 for await (const destination of resolveProxyDestinations(server, config.proxy)) {
                     if (!isAvailable()) return;
                     const serverId = destination.serverId ?? destination.uuid;
                     if (!serverId) continue;
                     const workerId = destination.workerId;
                     const sameServer = serverId === server.id;
-                    if (sameServer && mustProxy()) continue;
+                    if (sameServer && server.state?.isProxy) continue;
                     if (sameServer && (workerId == null || workerId === server.workerId)) {
                         if (!tcp.cordoned) return local();
                         continue;
