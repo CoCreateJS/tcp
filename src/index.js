@@ -205,9 +205,13 @@ export async function inspectOrganizationAffinity(server, socket, config = serve
     return organization;
 }
 
-function resolveTcpConfig(server, staticConfig) {
-    const config = dotNotationToObject(structuredClone(staticConfig), { ...DEFAULT_TCP_CONFIG });
-    return Promise.resolve(server.config?.query?.('tcp')).then(dynamic => dotNotationToObject(dynamic || {}, config));
+async function resolveTcpConfig(server, staticConfig) {
+    const config = dotNotationToObject(structuredClone(staticConfig), structuredClone(DEFAULT_TCP_CONFIG));
+    const dynamic = await server.config?.query?.('tcp');
+    const combined = dotNotationToObject(dynamic || {}, config);
+    return typeof server.evaluate === 'function'
+        ? await server.evaluate({ executeAST: combined })
+        : combined;
 }
 
 async function loadPeers(server, filter) {
@@ -344,7 +348,7 @@ async function init(server) {
 
     const ports = server.config?.get?.('ports') || {};
     const staticConfig = server.config?.get?.('tcp') || {};
-    const tcpConfig = dotNotationToObject(staticConfig, { ...DEFAULT_TCP_CONFIG });
+    const tcpConfig = dotNotationToObject(structuredClone(staticConfig), structuredClone(DEFAULT_TCP_CONFIG));
     const tcp = {
         config: tcpConfig,
         enabled: isWorker && tcpConfig.enabled !== false,
