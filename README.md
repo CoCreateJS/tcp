@@ -10,11 +10,11 @@ import TCP from '@cocreate/tcp';
 server.tcp = await TCP.init(server);
 ```
 
-The module registers native TCP listeners for configured HTTP and HTTPS ports (80 and 443 by default) on worker processes. The server lifecycle starts and stops them. Standalone callers without a composition lifecycle start immediately. Additional listeners can be registered with `server.tcp.createServer(port, secure, options)`. Raw listeners and handlers explicitly configured with `proxy: false` bypass destination selection.
+The module registers native TCP listeners for configured HTTP and HTTPS ports (80 and 443 by default) without choosing the process role. The consuming server owns initialization placement and calls `start()` and `stop()` as part of its lifecycle. Standalone callers without a lifecycle start immediately. Additional listeners can be registered with `server.tcp.createServer(port, secure, { onConnection, proxy, raw })`; raw listeners and handlers explicitly configured with `proxy: false` bypass destination selection.
 
 ## Configuration
 
-Configuration precedence is built-in defaults, `server.config.get('tcp')`, then `server.config.query('tcp')`. The merged configuration is passed to `server.evaluate({ executeAST: combined })` when available. Dynamic configuration is currently retrieved and evaluated per connection.
+Configuration precedence is built-in defaults, `server.config.get('tcp')`, then `server.config.query('tcp')`. TCP merges both sources and evaluates the combined configuration once for each incoming connection, after it has gathered any required SNI context. Dynamic configuration retrieval therefore occurs per connection.
 
 The default policy is:
 
@@ -55,30 +55,32 @@ The default policy is:
 }
 ```
 
+Routed listeners require `server.config.get/query`, `server.evaluate`, and `server.db.execute`. The current server context must provide `id`, `organizationId`, and `host`; worker routing also uses `workerId` and `workerHttpsPort`.
+
 Each proxy entry is a complete DB execution envelope. Queries and returned destinations are consumed lazily in order. The first query prefers the current server; the second supplies eligible servers. Custom policies can query other collections and supply their own filters and ordering. No separate destination cache is maintained.
 
 ## Evaluation context
 
-For HTTPS, TCP peeks at the ClientHello, restores consumed bytes, and resolves the visible SNI hostname through `server.db.getOrganization({ host })`. A successful lookup supplies `{ host, organizationId }` as the evaluation payload. If only the hostname is known, the payload contains only host; plaintext or unavailable SNI provides an empty payload.
+For HTTPS, TCP inspects SNI only when a configured proxy expression references `$host`, `$organizationId`, or the corresponding `$payload.*` property. It restores all bytes consumed during inspection. Organization IDs come from `server.db.getOrganizationId({ host })`. A hostname-only policy avoids the organization lookup. Plaintext and unavailable SNI provide no connection context.
 
-Each query is cloned and evaluated again with this payload before DB execution. Use `$server.*` for server context and `$payload.*` or direct top-level references for connection context. Queries without resolved organizationId and host are skipped. Partial evaluation and array override behavior require integration validation with the installed Evaluate and Config versions.
+Use `$server.*` for server context and `$payload.*` or direct top-level references for connection context. A query without a resolved nonempty `organizationId` and `host` is skipped. Evaluate preserves native DB filter operators. In the installed Evaluate implementation, `$array` inside an object value remains unresolved; `$payload.array` works. TCP does not compensate for this Evaluate behavior.
 
 ## Destination handling
 
-A destination identifies its server through `serverId` or `uuid`. A destination without a workerId targets the server's public listener; a destination with a workerId requires a valid workerHttpsPort and a secure connection. Current-worker destinations dispatch directly to the registered handler or matching HTTP server. Other local workers use localhost; remote destinations use the server ID and destination host as the hostname.
+A destination identifies its server through `serverId` or `uuid`. Remote records also need a `host` whose DNS setup resolves the composed `<serverId>.<host>` name. A destination without a workerId targets the server's public listener; a destination with a workerId requires a valid `workerHttpsPort` and a secure connection. Current-worker destinations dispatch directly to the registered handler or matching HTTP server. Other local workers use loopback; remote destinations use the server ID and destination host as the hostname.
 
-The effective local proxy role is `server.isProxy === true || (server.isProxy !== false && server.state?.isProxy)`. Local destinations are rejected when the server must proxy. Cordon prevents direct local dispatch. Connection attempts time out after five seconds; failures before establishment advance to the next destination. After establishment the original stream is piped in both directions without replay. Exhausted policies close the client socket.
+State owns proxy eligibility; TCP uses `server.state.isProxy` and cordon state when deciding whether local dispatch is safe. Connection attempts time out after five seconds; failures before establishment advance to the next destination. After establishment the original stream is piped in both directions without replay. Exhausted policies close the client socket.
 
-Worker listener reachability and remote routing-loop prevention must be verified before production deployment.
+Worker listener reachability and remote routing-loop prevention remain unverified. Forwarding to a peer's public listener can re-enter its routing policy; mutually forwarding or conflicting policies can therefore loop. This is a production-readiness blocker until destination handoff has a verified loop-free transport contract.
 
 ## Lifecycle
 
-TCP exposes `start()`, `stop()`, and native listeners at `server.tcp[port]`. It subscribes to server readiness and cordon events, reports worker listener readiness, and registers a shutdown handler. Static `tcp.enabled: false` disables listener creation. Standalone callers without DB execution retain local dispatch when not required to proxy.
+TCP exposes `start()`, `stop()`, and native listeners at `server.tcp[port]`. It subscribes to server readiness and cordon events, reports worker listener readiness, and registers a shutdown handler. Static `tcp.enabled: false` disables listener creation. DB execution is required for routed listeners; raw listeners and handlers with `proxy: false` bypass routing.
 
 ## Migration
 
-Replace legacy `tcp.affinity` and `tcp.filter` settings with the ordered `tcp.proxy` array. The former `organizationBySocket` WeakMap and `inspectOrganizationAffinity` helper are removed. Consumers needing organization context should resolve it through the existing organization lookup rather than depend on the removed affinity state.
+Define routing with the ordered `tcp.proxy` array. Consumers that need organization context in a connection handler can use `server.db.getOrganizationId({ host })`; TCP does not retain socket-to-organization state.
 
 ## Validation status
 
-The query-based refactor requires local regression and performance validation, including partial evaluation, configuration overrides, TLS byte preservation, worker routing, state transitions, loop prevention, and compatibility with existing consumers. The staged implementation is not yet production-validated.
+TCP tests cover config evaluation, DB query ordering, TLS byte restoration and HTTP/2 pass-through, local dispatch, remote server forwarding, lifecycle restart, and resource cleanup. Remote worker forwarding, state transition races, routing-loop prevention, and performance comparisons remain unverified. Forwarding to a peer's public listener can re-enter its routing policy; mutually forwarding or conflicting policies can therefore loop. This is a production-readiness blocker until destination handoff has a verified loop-free transport contract.

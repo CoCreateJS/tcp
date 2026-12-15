@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import Net from 'node:net';
 import test from 'node:test';
-import Cluster from '../../cluster/src/index.js';
+import Evaluate from '../../evaluate/src/server.js';
 
 function reservePort() {
     return new Promise((resolve, reject) => {
@@ -38,11 +38,9 @@ function readUntil(socket, expected) {
     });
 }
 
-test('TCP listeners initialize independently of process role and route new proxy connections', async t => {
+test('TCP listeners initialize independently of process role and route new proxy connections', { timeout: 5000 }, async t => {
     const httpPort = await reservePort();
     const httpsPort = await reservePort();
-    const originalBindIp = process.env.BIND_IP;
-    process.env.BIND_IP = '127.0.0.1';
     const { default: TCP } = await import(`../src/index.js?worker-role=${process.pid}-${Date.now()}`);
 
     const application = () => {
@@ -56,26 +54,43 @@ test('TCP listeners initialize independently of process role and route new proxy
     };
     const http = application();
     const https = application();
-    const backend = Net.createServer(socket => socket.end('remote-ready'));
+    const backend = Net.createServer(socket => {
+        socket.write('remote-ready');
+        socket.on('data', chunk => socket.write(`echo:${chunk}`));
+        socket.on('end', () => socket.end());
+    });
     await new Promise((resolve, reject) => {
         backend.once('error', reject);
-        backend.listen(httpPort, '127.0.0.2', resolve);
+        backend.listen(httpPort, '::1', resolve);
     });
 
-    const server = {
+    const server = Object.assign(new EventEmitter(), {
         isPrimary: true,
-        isWorker: false,
+        isWorker: true,
         id: 'local-node',
+        workerId: 0,
         organizationId: 'org-1',
-        host: 'server.example',
+        host: 'localhost',
         ip: '127.0.0.1',
+        localIp: '127.0.0.1',
         state: { isProxy: false },
         config: {
-            get: key => key === 'ports' ? { http: httpPort, https: httpsPort } : {},
+            get: key => key === 'ports' ? { http: httpPort, https: httpsPort } : undefined,
             query: async () => ({})
         },
-        db: { execute: async () => ({ object: [{ uuid: 'remote-node', ip: '127.0.0.2', state: {} }] }) }
-    };
+        db: {
+            async getOrganizationId() { return 'org-1'; },
+            async execute(request) { return request.filter?.query?.uuid
+                ? { object: [{ uuid: 'local-node', workerId: 0, state: { isProxy: false } }] }
+                : { object: server.state.isProxy
+                    ? [
+                        { uuid: 'offline-node', host: 'does-not-exist.invalid', state: { isProxy: false } },
+                        { uuid: 'remote-node', host: 'localhost', state: { isProxy: false } }
+                    ]
+                    : [{ uuid: 'remote-node', host: 'localhost', state: { isProxy: false } }] }; }
+        }
+    });
+    server.evaluate = Evaluate.init(server);
     server.tcp = await TCP.init(server);
     t.after(async () => {
         for (const socket of [...http.sockets, ...https.sockets]) socket.destroy();
@@ -83,14 +98,12 @@ test('TCP listeners initialize independently of process role and route new proxy
             if (server.tcp?.[port]?.listening) server.tcp[port].close();
         }
         await new Promise(resolve => backend.close(resolve));
-        if (originalBindIp === undefined) delete process.env.BIND_IP;
-        else process.env.BIND_IP = originalBindIp;
     });
 
     assert.equal(server.tcp[httpPort].listening, false, 'TCP setup waits for local HTTP capabilities');
     assert.equal(server.tcp[httpsPort].listening, false, 'TCP setup waits for local HTTPS capabilities');
     server.http = { [httpPort]: http.target, [httpsPort]: https.target };
-    await Cluster.startEdgeListeners.call(server);
+    await server.tcp.start();
     assert.equal(server.tcp[httpPort].listening, true);
     assert.equal(server.tcp[httpsPort].listening, true);
 
@@ -107,6 +120,11 @@ test('TCP listeners initialize independently of process role and route new proxy
     const proxiedClient = await connect(httpPort);
     const remoteReady = readUntil(proxiedClient, 'remote-ready');
     assert.match(await remoteReady, /remote-ready/);
+    const echoed = readUntil(proxiedClient, 'echo:client-data');
+    proxiedClient.write('client-data');
+    assert.match(await echoed, /echo:client-data/);
+    proxiedClient.end();
+    await once(proxiedClient, 'close');
 
     existingClient.destroy();
     proxiedClient.destroy();
@@ -126,4 +144,30 @@ test('TCP listeners initialize independently of process role and route new proxy
     })));
     assert.equal(server.tcp[httpPort].listening, true);
     assert.equal(server.tcp[httpsPort].listening, true);
+});
+
+test('routed listeners fail closed when DB execution is unavailable', { timeout: 5000 }, async t => {
+    const httpPort = await reservePort();
+    const httpsPort = await reservePort();
+    let localDispatches = 0;
+    const application = new EventEmitter();
+    application.on('connection', socket => { localDispatches++; socket.end('local'); });
+    const server = Object.assign(new EventEmitter(), {
+        isWorker: true,
+        isPrimary: true,
+        localIp: '127.0.0.1',
+        state: { isProxy: false },
+        config: {
+            get: key => key === 'ports' ? { http: httpPort, https: httpsPort } : undefined,
+            query: async () => ({})
+        },
+        http: { [httpPort]: application }
+    });
+    server.tcp = await (await import('../src/index.js')).default.init(server);
+    await server.tcp.start();
+    t.after(() => server.tcp.stop());
+
+    const socket = await connect(httpPort);
+    await once(socket, 'close');
+    assert.equal(localDispatches, 0);
 });

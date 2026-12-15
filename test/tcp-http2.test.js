@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once as eventOnce } from 'node:events';
 import { connect as connectHttp2 } from 'node:http2';
+import { request as requestHttps } from 'node:https';
 import { once } from 'node:events';
 import test from 'node:test';
+import Evaluate from '../../evaluate/src/server.js';
 import HTTP from '../../http/src/index.js';
 import { WebSocket } from '../../socket/src/core/index.js';
 import { SocketServer } from '../../socket/src/server.js';
@@ -14,7 +16,11 @@ test('TCP TLS pass-through preserves HTTP/2 file authority and response handling
     let requestHost;
     const server = new EventEmitter();
     Object.assign(server, {
+        isWorker: true,
+        isPrimary: true,
         id: 'tcp-http2-integration',
+        organizationId: 'tcp-http2-org',
+        host: 'tcp-http2.example.test',
         workerId: 0,
         state: { isProxy: false },
         config: {
@@ -24,7 +30,12 @@ test('TCP TLS pass-through preserves HTTP/2 file authority and response handling
         },
         tls: { createHttpsOptions: () => ({ cert, key }) },
         usage: { send() {} },
-        db: { execute: async () => ({}) },
+        db: {
+            async getOrganizationId() { return 'tcp-http2-org'; },
+            async execute(request) { return request.array === 'servers'
+                ? { object: [{ uuid: 'tcp-http2-integration', state: { isProxy: false } }] }
+                : {}; }
+        },
         files: {
             async send(request, response) {
                 requestHost = request.headers.host;
@@ -35,6 +46,8 @@ test('TCP TLS pass-through preserves HTTP/2 file authority and response handling
             }
         }
     });
+    const evaluate = Evaluate.init(server);
+    server.evaluate = evaluate;
     server.tcp = await TCP.init(server);
     server.http = await HTTP.init(server);
     const socketServer = new SocketServer(server);
@@ -50,6 +63,23 @@ test('TCP TLS pass-through preserves HTTP/2 file authority and response handling
         if (publicListener.listening) await new Promise(resolve => publicListener.close(resolve));
     });
     await once(session, 'remoteSettings');
+    const http1 = await new Promise((resolve, reject) => {
+        const request = requestHttps({
+            hostname: 'localhost',
+            port: publicListener.address().port,
+            path: '/asset-http1',
+            rejectUnauthorized: false
+        }, response => {
+            const chunks = [];
+            response.on('data', chunk => chunks.push(chunk));
+            response.on('end', () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString() }));
+        });
+        request.once('error', reject);
+        request.end();
+    });
+    assert.equal(http1.status, 200);
+    assert.equal(http1.body, 'file for localhost:' + publicListener.address().port);
+
     const request = session.request({ ':path': '/asset' });
     const response = once(request, 'response');
     const chunks = [];

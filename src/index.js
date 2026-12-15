@@ -235,13 +235,14 @@ function createListener(server, tcp, port, secure) {
                     const host = await readClientHelloServerName(socket);
                     if (!isAvailable()) return;
                     if (host) {
-                        const organization = await server.db.getOrganization({ host });
-                        payload = { host, organizationId: organization.uuid };
+                        const organizationId = await server.db.getOrganizationId({ host });
+                        payload = { host, ...(organizationId ? { organizationId } : {}) };
                     }
                 }
 
                 let config = dotNotationToObject(await server.config.query('tcp') || {}, structuredClone(tcp.config));
                 config = await server.evaluate({ executeAST: config, payload });
+                if (config.enabled === false) return local();
                 for await (const destination of resolveProxyDestinations(server, config.proxy)) {
                     if (!isAvailable()) return;
                     const serverId = destination.serverId ?? destination.uuid;
@@ -285,7 +286,7 @@ async function init(server) {
     const tcp = {
         config: tcpConfig,
         enabled: isWorker && tcpConfig.enabled !== false,
-        cordoned: false,
+        cordoned: Boolean(server.state?.isCordon || server.state?.isCordoned),
         handlers: new Map(),
         createServer(port, secure = Number(port) === Number(ports.https ?? 443), options = {}, legacyOptions = {}) {
             if (!tcp.enabled) throw new Error('TCP is disabled.');
@@ -357,7 +358,7 @@ async function init(server) {
         return next;
     };
     const start = () => serialize(async () => {
-        if (!tcp.enabled) return;
+        if (!tcp.enabled || tcp.cordoned) return;
         await Promise.all(listeners().map(listener => {
             if (listener.listening) return;
             return new Promise((resolve, reject) => {
