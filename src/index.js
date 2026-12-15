@@ -6,6 +6,37 @@ const CLIENT_HELLO_TIMEOUT = 5000;
 const CLIENT_HELLO_MAX_BYTES = 64 * 1024;
 const DEFAULT_TCP_CONFIG = {
     enabled: true,
+    proxy: [
+        {
+            execute: 'db.object.read',
+            organizationId: '$server.organizationId',
+            host: '$server.host',
+            array: 'servers',
+            filter: {
+                query: {
+                    uuid: '$server.id',
+                    'state.isProxy': false,
+                    'primary.status': 'running'
+                },
+                limit: 1
+            }
+        },
+        {
+            execute: 'db.object.read',
+            organizationId: '$server.organizationId',
+            host: '$server.host',
+            array: 'servers',
+            filter: {
+                query: {
+                    'state.isProxy': false,
+                    'state.isDNS': false,
+                    'primary.status': 'running'
+                },
+                sort: [{ key: 'uuid', direction: 'asc' }],
+                limit: 0
+            }
+        }
+    ],
     affinity: null,
     filter: {
         query: { 'primary.status': 'running' },
