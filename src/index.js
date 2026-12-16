@@ -5,8 +5,7 @@ const CONNECT_TIMEOUT = 5000;
 const CLIENT_HELLO_TIMEOUT = 5000;
 const CLIENT_HELLO_MAX_BYTES = 64 * 1024;
 const DEFAULT_TCP_CONFIG = {
-    enabled: true,
-    proxy: []
+    enabled: true
 };
 
 /** Read an unsigned 16-bit integer if the requested range is available. */
@@ -143,6 +142,7 @@ export function readClientHelloServerName(socket, { timeoutMs = CLIENT_HELLO_TIM
 
 /** Execute ordered routing queries without imposing a platform scope. */
 export async function* resolveProxyDestinations(server, proxy) {
+    if (!Array.isArray(proxy)) return;
     for (const query of proxy) {
         const response = await server.db.execute(query);
         if (response?.success === false || response?.error?.length) throw new Error('TCP routing query failed.');
