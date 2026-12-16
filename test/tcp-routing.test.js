@@ -149,13 +149,40 @@ test('merges static and dynamic config per connection, replaces arrays, and supp
     t.after(() => server.tcp.stop());
 
     assert.equal(await connectAndRead(httpPort), 'local');
-    assert.equal(await connectAndRead(httpPort), '', 'an explicitly empty dynamic proxy array denies the connection');
+    assert.equal(await connectAndRead(httpPort), 'local', 'an explicitly empty dynamic proxy array dispatches locally');
     assert.equal(await connectAndRead(httpPort), 'local');
     assert.equal(await connectAndRead(httpPort), 'local', 'dynamic disablement bypasses DB routing for an eligible local server');
     assert.deepEqual(dbQueries.map(request => request.filter.query.uuid), ['dynamic-server', 'static-server']);
     assert.equal(configQueries, 4);
     assert.equal(evaluations, 4, 'the combined effective configuration is evaluated once per connection');
     assert.equal(staticConfig['proxy[0].filter.query.uuid'], 'static-server');
+});
+
+test('dispatches locally when TCP proxy config is omitted', { timeout: 5000 }, async t => {
+    const httpPort = await reservePort();
+    const application = new EventEmitter();
+    application.on('connection', socket => socket.end('local'));
+    let dbQueries = 0;
+    const server = Object.assign(new EventEmitter(), {
+        isWorker: true,
+        isPrimary: true,
+        bindIp: '127.0.0.1',
+        id: 'local-server',
+        state: { isProxy: false },
+        config: {
+            get: key => key === 'ports' ? { http: httpPort } : key === 'tcp' ? {} : undefined,
+            query: async () => ({})
+        },
+        db: { async execute() { dbQueries++; return { object: [] }; } },
+        http: { [httpPort]: application }
+    });
+    server.evaluate = Evaluate.init(server);
+    server.tcp = await TCP.init(server);
+    await server.tcp.start();
+    t.after(() => server.tcp.stop());
+
+    assert.equal(await connectAndRead(httpPort), 'local');
+    assert.equal(dbQueries, 0, 'no proxy query is executed');
 });
 
 test('executes supplied query envelopes and propagates DB errors', async () => {

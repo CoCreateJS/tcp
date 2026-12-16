@@ -6,33 +6,7 @@ const CLIENT_HELLO_TIMEOUT = 5000;
 const CLIENT_HELLO_MAX_BYTES = 64 * 1024;
 const DEFAULT_TCP_CONFIG = {
     enabled: true,
-    proxy: [
-        {
-            execute: 'db.object.read',
-            array: 'servers',
-            filter: {
-                query: {
-                    uuid: '$server.id',
-                    'state.isProxy': false,
-                    'primary.status': 'running'
-                },
-                limit: 1
-            }
-        },
-        {
-            execute: 'db.object.read',
-            array: 'servers',
-            filter: {
-                query: {
-                    'state.isProxy': false,
-                    'state.isDNS': false,
-                    'primary.status': 'running'
-                },
-                sort: [{ key: 'uuid', direction: 'asc' }],
-                limit: 0
-            }
-        }
-    ]
+    proxy: []
 };
 
 /** Read an unsigned 16-bit integer if the requested range is available. */
@@ -243,6 +217,11 @@ function createListener(server, tcp, port, secure) {
                 let config = dotNotationToObject(await server.config.query('tcp') || {}, structuredClone(tcp.config));
                 config = await server.evaluate({ executeAST: config, payload });
                 if (config.enabled === false) return local();
+                if (!Array.isArray(config.proxy) || config.proxy.length === 0) {
+                    if (!tcp.cordoned) return local();
+                    socket.destroy();
+                    return;
+                }
                 for await (const destination of resolveProxyDestinations(server, config.proxy)) {
                     if (!isAvailable()) return;
                     const serverId = destination.serverId ?? destination.uuid;
@@ -264,6 +243,7 @@ function createListener(server, tcp, port, secure) {
                         return;
                     }
                 }
+                if (!server.state?.isProxy && !tcp.cordoned) return local();
                 socket.destroy();
             } catch (error) {
                 console.error('[@cocreate/tcp] TCP connection setup failed:', error.message);
