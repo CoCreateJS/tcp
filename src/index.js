@@ -145,7 +145,10 @@ export async function* resolveProxyDestinations(server, proxy) {
     if (!Array.isArray(proxy)) return;
     for (const query of proxy) {
         const response = await server.db.execute(query);
-        if (response?.success === false || response?.error?.length) throw new Error('TCP routing query failed.');
+        if (response?.success === false || response?.error?.length) {
+            const details = Array.isArray(response.error) ? response.error.join('; ') : String(response.error);
+            throw new Error(`TCP routing query failed: ${details || 'Database returned an unsuccessful response.'}`);
+        }
         yield* response.object || [];
     }
 }
